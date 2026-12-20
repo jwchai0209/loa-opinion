@@ -41,7 +41,7 @@
     "llm_model": "haiku",
     "claude_cli_path": null,
     "body_excerpt_chars": 300,
-    "llm_max_per_run": 600,
+    "llm_max_per_run": 300,
     "offtopic_patterns": [
       "(?<![가-힣])롤(?![백링러케플린])", "롤드컵", "LCK", "(?<![A-Za-z0-9])T1(?![0-9])", "페이커", "쵸비", "젠지", "BLG",
       "월즈", "피파", "피온", "FC ?온라인", "FC ?모바일",
