@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import traceback
 import webbrowser
 from collections import Counter
@@ -24,7 +25,8 @@ from pathlib import Path
 import common
 import store
 from common import REPORTS_DIR, TS_FMT, get_logger
-from collector import (ArcaClient, DcClient, InvenClient, MarkupChanged, interpolate_times,
+from collector import (ArcaClient, DcClient, InvenClient, MarkupChanged, TimeBudgetExceeded,
+                       interpolate_times,
                        resolve_list_time)
 
 log = get_logger("cli")
@@ -58,12 +60,25 @@ def resolve_period(args, cfg: dict, *, default_hours=None):
 # --------------------------------------------------------------- collect
 
 def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
-               delay=None, incremental=False, hot_limit=None, source="inven"):
-    """목록을 거슬러 올라가며 수집한다. 반환: 통계 dict."""
+               delay=None, incremental=False, hot_limit=None, source="inven",
+               max_seconds=None):
+    """목록을 거슬러 올라가며 수집한다. 반환: 통계 dict.
+
+    max_seconds: 목록+본문+댓글 전체의 시간 상한(초). 넘기면 받은 것까지 저장하고
+    status=partial, stop_reason=time_budget 으로 끝낸다. 기본은 collect.max_seconds.
+    """
     client = {"arca": ArcaClient, "dc": DcClient}.get(source, InvenClient)(cfg)
     if delay is not None:
         client.delay = delay
     ccfg = cfg["collect"]
+    if max_seconds is None:
+        max_seconds = ccfg.get("max_seconds")
+    max_seconds = max_seconds or None   # 0 = 무제한
+    client.set_budget(max_seconds)
+    client.budget_hit = False
+    t0 = time.monotonic()
+    log.info("수집 시작: source=%s 최대 %s페이지, 본문=%s, 시간 상한 %s초",
+             source, max_pages, body_mode, max_seconds or "없음")
     now = datetime.now()
 
     known_max = store.max_uid(conn) if incremental else None
@@ -85,6 +100,11 @@ def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
             log.error("마크업 변경 감지 — 즉시 중단한다: %s", e)
             stop_reason = "markup_changed"
             break
+        except TimeBudgetExceeded as e:
+            client.budget_hit = True
+            log.error("목록 수집 중단 (p%d): %s", page, e)
+            stop_reason = "time_budget"
+            break
         except RuntimeError as e:
             log.error("수집 중단: %s", e)
             stop_reason = "too_many_failures"
@@ -96,6 +116,9 @@ def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
             continue
 
         pages_done += 1
+        log.info("목록 p%d: %d건 (누적 %d건, 요청 %d, %.0f초)",
+                 page, len(rows), len(collected) + len(pending_interp),
+                 client.stats.requests, time.monotonic() - t0)
         page_times = []
         needs_anchor = False
 
@@ -123,7 +146,13 @@ def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
             for pick in _anchor_picks(rows, ccfg["anchors_per_page"]):
                 if any(a[0] == pick["uid"] for a in anchors):
                     continue
-                detail = client.fetch_detail(pick["uid"])
+                try:
+                    detail = client.fetch_detail(pick["uid"])
+                except TimeBudgetExceeded as e:
+                    client.budget_hit = True
+                    log.error("앵커 수집 중단: %s", e)
+                    stop_reason = "time_budget"
+                    break
                 if detail is None:
                     continue
                 anchors.append((detail["uid"], detail["posted_at"]))
@@ -132,6 +161,9 @@ def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
                 dt = common.parse_ts(detail["posted_at"])
                 if dt:
                     page_times.append(dt)
+
+        if client.budget_hit:
+            break
 
         if start is not None and page_times and min(page_times) < start:
             stop_reason = "reached_start"
@@ -179,7 +211,7 @@ def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
              len(rows), new_posts, pages_done, interpolated)
 
     new_comments = 0
-    if body_mode != "none":
+    if body_mode != "none" and not client.budget_hit:
         new_comments = _collect_depth(conn, client, cfg, rows, body_mode,
                                       with_comments, hot_limit,
                                       skip_done=not incremental)
@@ -187,9 +219,13 @@ def do_collect(conn, cfg, *, start, end, max_pages, body_mode, with_comments,
     status = "ok"
     benign = client.stats.error_kinds.get("deleted_or_blinded", 0)
     real_skips = client.stats.skipped - benign
+    if client.budget_hit:
+        stop_reason = "time_budget"
+        log.error("시간 상한(%s초)에 걸려 일찍 끝냈다 — 받은 것까지만 저장됐다 (%.0f초 경과)",
+                  max_seconds, time.monotonic() - t0)
     if markup_error or stop_reason == "too_many_failures":
         status = "failed"
-    elif client.stats.errors or real_skips:
+    elif client.budget_hit or client.stats.errors or real_skips:
         status = "partial"
     if benign:
         log.info("삭제·블라인드된 글 %d건은 정상 범위로 보고 상태에 반영하지 않는다",
@@ -227,8 +263,10 @@ def _collect_depth(conn, client, cfg, rows, body_mode, with_comments,
     CHUNK 건마다 저장한다. skip_done(기간 지정 수집)이면 이미 받은 것은 건너뛰어
     중단 후 같은 명령을 다시 돌리면 이어서 받는다. 증분 run 은 댓글 갱신을 위해 다시 받는다."""
     ccfg = cfg["collect"]
+    t0 = time.monotonic()
     if body_mode == "all":
-        targets = rows
+        # 시간 상한에 걸려도 반응 많은 글이 먼저 받아지도록 댓글 많은 순
+        targets = sorted(rows, key=lambda r: -(r.get("comment_count", 0)))
     else:
         targets = [r for r in rows
                    if r.get("comment_count", 0) >= ccfg["hot_comment_threshold"]
@@ -261,6 +299,7 @@ def _collect_depth(conn, client, cfg, rows, body_mode, with_comments,
         try:
             detail = client.fetch_detail(r["uid"])
         except RuntimeError as e:
+            client.budget_hit = client.budget_hit or isinstance(e, TimeBudgetExceeded)
             log.error("본문 수집 중단 (%d/%d): %s", n, len(todo), e)
             break
         if detail is not None:
@@ -281,8 +320,9 @@ def _collect_depth(conn, client, cfg, rows, body_mode, with_comments,
                 conn.commit()
                 bodies += len(batch)
                 batch = []
-            if n % (CHUNK * 10) == 0 or n == len(todo):
-                log.info("본문 진행 %d/%d", n, len(todo))
+            if n % 25 == 0 or n == len(todo):
+                log.info("본문 진행 %d/%d (요청 %d, %.0f초)", n, len(todo),
+                         client.stats.requests, time.monotonic() - t0)
     if batch:      # 중단으로 루프를 빠져나온 경우의 남은 분량
         store.upsert_posts(conn, batch)
         conn.commit()
@@ -290,8 +330,13 @@ def _collect_depth(conn, client, cfg, rows, body_mode, with_comments,
 
     # 2단계: 댓글
     comments = new_comments = 0
-    if with_comments:
+    if with_comments and not client.budget_hit:
         todo = [r for r in targets if r["uid"] not in have_cmt]
+        if client.SKIP_EMPTY_COMMENTS:
+            # 목록의 댓글 수가 0 이면 댓글 요청을 하지 않는다 (글당 요청 1회 절약)
+            before = len(todo)
+            todo = [r for r in todo if r.get("comment_count", 0) > 0]
+            log.info("댓글 0건 글 %d건은 댓글 요청을 건너뛴다", before - len(todo))
         if skip_done:
             log.info("댓글 단계: %d건 (이미 받은 %d건 건너뜀)",
                      len(todo), len(targets) - len(todo))
@@ -300,6 +345,7 @@ def _collect_depth(conn, client, cfg, rows, body_mode, with_comments,
             try:
                 batch.extend(client.fetch_comments(r["uid"]))
             except RuntimeError as e:
+                client.budget_hit = client.budget_hit or isinstance(e, TimeBudgetExceeded)
                 log.error("댓글 수집 중단 (%d/%d): %s", n, len(todo), e)
                 break
             if n % CHUNK == 0 or n == len(todo):
@@ -307,8 +353,8 @@ def _collect_depth(conn, client, cfg, rows, body_mode, with_comments,
                 conn.commit()
                 comments += len(batch)
                 batch = []
-                if n % (CHUNK * 10) == 0 or n == len(todo):
-                    log.info("댓글 진행 %d/%d", n, len(todo))
+                log.info("댓글 진행 %d/%d (요청 %d, %.0f초)", n, len(todo),
+                         client.stats.requests, time.monotonic() - t0)
         if batch:
             new_comments += store.upsert_comments(conn, batch)
             conn.commit()
@@ -719,7 +765,7 @@ def cmd_collect(args, cfg):
                              source=args.source,
                              body_mode=args.body or src.get("body", "hot"), with_comments=not args.no_comments,
                              delay=args.delay, incremental=incremental,
-                             hot_limit=args.hot_limit)
+                             hot_limit=args.hot_limit, max_seconds=args.max_seconds)
         except Exception:
             store.finish_run(conn, run_id, status="failed", errors=1,
                              error_summary="collect_crashed")
@@ -1130,6 +1176,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="본문·댓글 심층 수집 범위 (기본: 인벤 hot, 아카·디시 all)")
     c.add_argument("--no-comments", action="store_true")
     c.add_argument("--delay", type=float, help="요청 간 지연(초)")
+    c.add_argument("--max-seconds", type=int,
+                   help="수집 전체 시간 상한(초). 기본 config collect.max_seconds")
     c.add_argument("--hot-limit", type=int,
                    help="심층 수집 시간당 상한 (기본 config.collect.hot_max_per_hour)")
     c.set_defaults(func=cmd_collect)
@@ -1141,6 +1189,8 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--no-comments", action="store_true")
     b.add_argument("--delay", type=float)
     b.add_argument("--hot-limit", type=int)
+    b.add_argument("--max-seconds", type=int, default=0,
+                   help="시간 상한(초). backfill 은 기본 무제한(0)")
     b.set_defaults(func=cmd_backfill)
 
     a = sub.add_parser("analyze", help="감성 판정 + 학습 승격")

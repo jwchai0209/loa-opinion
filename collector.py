@@ -32,6 +32,10 @@ class MarkupChanged(Exception):
     """목록 구조가 바뀌어 파싱이 불가능할 때. 조용히 빈 결과를 넘기지 않는다."""
 
 
+class TimeBudgetExceeded(RuntimeError):
+    """전체 시간 상한(collect.max_seconds)을 넘었다. 호출자는 지금까지 받은 것을 저장하고 멈춘다."""
+
+
 @dataclass
 class Stats:
     requests: int = 0
@@ -59,6 +63,7 @@ class Stats:
 
 class InvenClient:
     PAGE_FMT = "%s?p=%d"
+    SKIP_EMPTY_COMMENTS = False   # True 면 목록의 댓글 수가 0 인 글은 댓글 요청을 생략한다
 
     def __init__(self, cfg: dict):
         board = cfg["board"]
@@ -74,6 +79,7 @@ class InvenClient:
         self.max_consecutive_failures = coll["max_consecutive_failures"]
         self.stats = Stats()
         self._consecutive = 0
+        self.deadline = None   # time.monotonic() 기준 전체 시간 상한. None 이면 무제한
 
         self.session = requests.Session()
         self.session.headers.update({
@@ -82,6 +88,17 @@ class InvenClient:
         })
 
     # ------------------------------------------------------------ fetch
+
+    def set_budget(self, seconds) -> None:
+        self.deadline = time.monotonic() + seconds if seconds else None
+
+    def time_left(self):
+        return None if self.deadline is None else self.deadline - time.monotonic()
+
+    def check_budget(self) -> None:
+        left = self.time_left()
+        if left is not None and left <= 0:
+            raise TimeBudgetExceeded("전체 시간 상한을 넘었다")
 
     def _sleep(self) -> None:
         time.sleep(self.delay + random.uniform(0, self.jitter))
@@ -94,11 +111,15 @@ class InvenClient:
         지워진 글 몇 건 때문에 매 실행이 partial 이 되면 상태 신호가 무의미해진다.
         """
         for attempt in range(1, self.max_retries + 1):
+            self.check_budget()
             self._sleep()
             self.stats.requests += 1
+            left = self.time_left()
+            # 남은 시간보다 오래 걸리는 요청은 만들지 않는다
+            timeout = self.timeout if left is None else max(1.0, min(self.timeout, left))
             try:
                 resp = self.session.request(
-                    method, url, timeout=self.timeout, **kw)
+                    method, url, timeout=timeout, **kw)
             except requests.Timeout:
                 log.warning("%s 타임아웃 (%d/%d) %s",
                             what, attempt, self.max_retries, url)
@@ -439,6 +460,7 @@ class DcClient(InvenClient):
     e_s_n_o 토큰을 실어 POST /board/comment/ 로 받는다(JSON, 100개씩)."""
 
     PAGE_FMT = "%s&page=%d"
+    SKIP_EMPTY_COMMENTS = True
     COMMENT_API = "https://gall.dcinside.com/board/comment/"
 
     def __init__(self, cfg: dict):

@@ -25,6 +25,7 @@
     "max_retries": 3,
     "max_consecutive_failures": 5,
     "max_pages": 600,
+    "max_seconds": 600,
     "hot_comment_threshold": 5,
     "hot_recommend_threshold": 10,
     "hot_max_per_hour": 60,
