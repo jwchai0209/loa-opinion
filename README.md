@@ -82,8 +82,7 @@ python loa_opinion.py analyze --no-learn                   # 학습 끄기
 
 `promote-keyword` / `remove-keyword`는 `keywords.json`의 `history`에 동작과
 시각을 남긴다. 리포트는 이 기록으로 신규 키워드를 히트맵 최상단에 강조하고,
-삭제된 키워드를 별도 표로 보인다. 리포트의 **추가** 버튼은 승인 명령을
-클립보드에 복사한다 (정적 HTML이라 설정 파일을 직접 고치지 않는다).
+삭제된 키워드를 별도 표로 보인다. 게시된 키워드 페이지의 추가·이동·삭제·제거 버튼은 결정을 Cloudflare Pages Functions API(`functions/api/decisions.js`, KV 저장)로 보내고, `run` 시작 때 로컬이 받아 적용한다. 등록 절차는 `.task/keyword-web-report-2026-12-20.md`에 있다. 환경변수 `LOA_SYNC_TOKEN`이 없으면 이 단계는 건너뛴다.
 
 승격 조건: 등장 5회 이상, 극성 일관성 0.8 이상, 점수는 중앙값, 2~10자.
 반어 비율이 30%를 넘으면 사전이 아니라 `irony_markers` 후보로 분리하고,
