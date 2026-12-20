@@ -1,0 +1,12 @@
+﻿.env
+*.key
+__pycache__/
+node_modules/
+.wrangler/
+logs/
+reports/
+data/
+config/backups/
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,541 @@
+"""학습 루프 — Haiku 판정 결과를 lexicon.json / keywords.json 으로 환류.
+
+사람 편집 영역은 절대 덮지 않는다. 학습값은 learned / ambiguous /
+candidates / discovered 라는 별도 영역에만 쓴다.
+
+미성숙 통계는 DB(term_stats, topic_stats)에 버퍼링하고, 승격 조건을
+통과한 것만 설정 파일로 나간다.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import statistics
+
+from common import (KEYWORDS_PATH, LEXICON_PATH, REJECTED_PATH,
+                    atomic_write_json, get_logger, load_json)
+from store import now_str
+
+log = get_logger("learn")
+
+PARTICLE_ONLY = re.compile(
+    r"^(은|는|이|가|을|를|의|에|에서|으로|로|와|과|도|만|까지|부터|보다|"
+    r"처럼|같이|라고|이라고|하다|했다|한다|합니다|입니다|그|저|것|거|수|좀|더)$")
+HANGUL_OR_WORD = re.compile(r"^[가-힣a-zA-Z0-9ㄱ-ㅎㅏ-ㅣ ]+$")
+
+
+# --------------------------------------------------------- 스키마 검증
+
+def validate_lexicon(data) -> str:
+    if not isinstance(data, dict):
+        return "최상위가 dict 가 아니다"
+    for key in ("negative", "positive", "intensifiers", "learned", "ambiguous"):
+        if key in data and not isinstance(data[key], dict):
+            return "%s 가 dict 가 아니다" % key
+    for key in ("negators", "irony_markers"):
+        if key in data and not isinstance(data[key], list):
+            return "%s 가 list 가 아니다" % key
+    for key in ("negative", "positive"):
+        for term, val in (data.get(key) or {}).items():
+            if term.startswith("_"):
+                continue
+            if not isinstance(val, (int, float)):
+                return "%s['%s'] 가 숫자가 아니다" % (key, term)
+    for term, info in (data.get("learned") or {}).items():
+        if not isinstance(info, dict):
+            return "learned['%s'] 가 dict 가 아니다" % term
+        if not isinstance(info.get("score"), (int, float)):
+            return "learned['%s'].score 가 숫자가 아니다" % term
+    if not (data.get("negative") or data.get("positive")):
+        return "사람 편집 사전이 비어 있다 — 덮어쓰기 사고로 보인다"
+    return ""
+
+
+def validate_keywords(data) -> str:
+    if not isinstance(data, dict):
+        return "최상위가 dict 가 아니다"
+    groups = data.get("groups")
+    if not isinstance(groups, list) or not groups:
+        return "groups 가 비어 있거나 list 가 아니다"
+    for g in groups:
+        if not isinstance(g, dict):
+            return "group 항목이 dict 가 아니다"
+        if not isinstance(g.get("id"), str) or not g["id"]:
+            return "group.id 가 없다"
+        if not isinstance(g.get("terms"), list):
+            return "group['%s'].terms 가 list 가 아니다" % g.get("id")
+        if "candidates" in g and not isinstance(g["candidates"], list):
+            return "group['%s'].candidates 가 list 가 아니다" % g["id"]
+    if "discovered" in data and not isinstance(data["discovered"], list):
+        return "discovered 가 list 가 아니다"
+    if "history" in data and not isinstance(data["history"], list):
+        return "history 가 list 가 아니다"
+    return ""
+
+
+def load_rejected() -> dict:
+    try:
+        data = load_json(REJECTED_PATH, "rejected.json")
+    except (OSError, json.JSONDecodeError):
+        log.warning("rejected.json 을 읽지 못했다 — 거절 목록 없이 진행한다")
+        return {"terms": [], "topics": []}
+    return {"terms": set(data.get("terms") or []),
+            "topics": set(data.get("topics") or [])}
+
+
+# ------------------------------------------------------------- 누적
+
+def accumulate(conn, llm_results: dict, bucket_by_id: dict) -> None:
+    """LLM 판정의 terms/topics 를 DB 통계에 누적한다.
+
+    llm_results: {target_id: {'label','score','terms','topics'}}
+    bucket_by_id: {target_id: 'YYYY-MM-DD HH'}  (주제어 버킷 다양성 판정용)
+    """
+    ts = now_str()
+    term_rows = 0
+    topic_rows = 0
+
+    for target_id, res in llm_results.items():
+        score = res.get("score", 0.0)
+        for t in res.get("terms") or []:
+            term = t["t"]
+            if not _term_shape_ok(term):
+                continue
+            _bump_term(conn, term, score, t["pol"], bool(t.get("irony")), ts)
+            term_rows += 1
+        bucket = bucket_by_id.get(target_id)
+        for topic in res.get("topics") or []:
+            if not _term_shape_ok(topic):
+                continue
+            _bump_topic(conn, topic, score, bucket, ts)
+            topic_rows += 1
+
+    log.info("학습 통계 누적: 표현 %d건, 주제어 %d건 (대상 %d개)",
+             term_rows, topic_rows, len(llm_results))
+
+
+def _term_shape_ok(term: str) -> bool:
+    term = (term or "").strip()
+    if not 2 <= len(term) <= 10:
+        return False
+    if term.isdigit():
+        return False
+    if PARTICLE_ONLY.match(term):
+        return False
+    if not HANGUL_OR_WORD.match(term):
+        return False
+    return True
+
+
+def _bump_term(conn, term, score, pol, irony, ts) -> None:
+    row = conn.execute(
+        "SELECT n, pos_count, neg_count, score_sum, scores_json, irony_count,"
+        " first_seen FROM term_stats WHERE term=?", (term,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO term_stats (term, n, pos_count, neg_count, score_sum,"
+            " scores_json, irony_count, first_seen, last_seen, promoted)"
+            " VALUES (?,1,?,?,?,?,?,?,?,0)",
+            (term, 1 if pol > 0 else 0, 1 if pol < 0 else 0, score,
+             json.dumps([score]), 1 if irony else 0, ts, ts))
+        return
+    try:
+        scores = json.loads(row["scores_json"]) or []
+    except json.JSONDecodeError:
+        log.warning("term_stats['%s'].scores_json 파싱 실패 — 초기화한다", term)
+        scores = []
+    scores.append(score)
+    scores = scores[-200:]
+    conn.execute(
+        "UPDATE term_stats SET n=n+1, pos_count=pos_count+?, neg_count=neg_count+?,"
+        " score_sum=score_sum+?, scores_json=?, irony_count=irony_count+?,"
+        " last_seen=? WHERE term=?",
+        (1 if pol > 0 else 0, 1 if pol < 0 else 0, score, json.dumps(scores),
+         1 if irony else 0, ts, term))
+
+
+def _bump_topic(conn, topic, score, bucket, ts) -> None:
+    row = conn.execute(
+        "SELECT buckets_json FROM topic_stats WHERE topic=?", (topic,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO topic_stats (topic, n, buckets_json, score_sum,"
+            " first_seen, last_seen, promoted) VALUES (?,1,?,?,?,?,0)",
+            (topic, json.dumps([bucket] if bucket else []), score, ts, ts))
+        return
+    try:
+        buckets = json.loads(row["buckets_json"]) or []
+    except json.JSONDecodeError:
+        log.warning("topic_stats['%s'].buckets_json 파싱 실패 — 초기화한다", topic)
+        buckets = []
+    if bucket and bucket not in buckets:
+        buckets.append(bucket)
+    conn.execute(
+        "UPDATE topic_stats SET n=n+1, buckets_json=?, score_sum=score_sum+?,"
+        " last_seen=? WHERE topic=?",
+        (json.dumps(buckets[-48:]), score, ts, topic))
+
+
+# ------------------------------------------------------------- 승격
+
+def promote(conn, cfg: dict) -> dict:
+    """승격 조건을 통과한 표현/주제어를 설정 파일에 반영한다.
+
+    반환: 변경 요약 dict. 쓰기 실패는 예외로 올라가고 원본은 보존된다.
+    """
+    lcfg = cfg["learn"]
+    if not lcfg.get("enabled", True):
+        log.info("학습이 설정에서 꺼져 있다 — 승격을 건너뛴다")
+        return {"learned": 0, "ambiguous": 0, "irony": 0,
+                "candidates": 0, "discovered": 0, "evicted": 0}
+
+    rejected = load_rejected()
+    lexicon = load_json(LEXICON_PATH, "lexicon.json")
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+
+    human = set()
+    for key in ("negative", "positive"):
+        human |= {k for k in (lexicon.get(key) or {}) if not k.startswith("_")}
+
+    learned = dict(lexicon.get("learned") or {})
+    ambiguous = dict(lexicon.get("ambiguous") or {})
+    irony_markers = list(lexicon.get("irony_markers") or [])
+
+    counts = {"learned": 0, "ambiguous": 0, "irony": 0,
+              "candidates": 0, "discovered": 0, "evicted": 0}
+
+    rows = conn.execute(
+        "SELECT * FROM term_stats WHERE n >= ?", (lcfg["term_min_n"],))
+    for row in rows:
+        term = row["term"]
+        if term in rejected["terms"]:
+            continue
+        if term in human:
+            if term in learned:
+                learned.pop(term)
+                log.info("'%s' 는 사람 편집에 있으므로 learned 에서 제거한다", term)
+            continue
+        if not (lcfg["term_min_len"] <= len(term) <= lcfg["term_max_len"]):
+            continue
+
+        n = row["n"]
+        pos, neg = row["pos_count"], row["neg_count"]
+        decided = pos + neg
+        if decided == 0:
+            continue
+        agree = max(pos, neg) / decided
+
+        irony_ratio = row["irony_count"] / n if n else 0.0
+        if irony_ratio > lcfg["irony_ratio_threshold"]:
+            if term not in irony_markers:
+                irony_markers.append(term)
+                counts["irony"] += 1
+                log.info("'%s' 반어 비율 %.0f%% (n=%d) → irony_markers 후보로 분리",
+                         irony_ratio * 100, n)
+            ambiguous.pop(term, None)
+            conn.execute("UPDATE term_stats SET promoted=2 WHERE term=?", (term,))
+            continue
+
+        if agree < lcfg["term_min_agree"]:
+            if term not in ambiguous:
+                counts["ambiguous"] += 1
+            ambiguous[term] = {
+                "n": n, "pos": pos, "neg": neg,
+                "note": "극성 상충(일치율 %.2f) — 사전 미반영" % agree,
+            }
+            learned.pop(term, None)
+            conn.execute("UPDATE term_stats SET promoted=3 WHERE term=?", (term,))
+            continue
+
+        try:
+            scores = json.loads(row["scores_json"]) or []
+        except json.JSONDecodeError:
+            log.warning("term_stats['%s'].scores_json 파싱 실패 — 승격 건너뜀", term)
+            continue
+        if not scores:
+            continue
+        # 중앙값을 쓴다 — 이상치 한두 건에 흔들리지 않게.
+        median = statistics.median(scores)
+        weight = round(median * 2.5, 2)       # -1~1 점수를 사전 가중치 스케일로
+        if abs(weight) < 0.4:
+            continue
+
+        if term not in learned:
+            counts["learned"] += 1
+            log.info("learned 승격: '%s' score=%+.2f n=%d agree=%.2f",
+                     term, weight, n, agree)
+        learned[term] = {
+            "score": weight, "n": n, "agree": round(agree, 3),
+            "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+        }
+        ambiguous.pop(term, None)
+        conn.execute("UPDATE term_stats SET promoted=1 WHERE term=?", (term,))
+
+    # 상한 초과분은 신뢰도(n x agree) 최하위부터 제거
+    cap = lcfg["learned_max_entries"]
+    if len(learned) > cap:
+        ranked = sorted(learned.items(),
+                        key=lambda kv: kv[1].get("n", 0) * kv[1].get("agree", 0))
+        for term, _ in ranked[:len(learned) - cap]:
+            learned.pop(term)
+            counts["evicted"] += 1
+        log.info("learned 상한 %d 초과 — 신뢰도 최하위 %d건 제거",
+                 cap, counts["evicted"])
+
+    lexicon["learned"] = learned
+    lexicon["ambiguous"] = ambiguous
+    lexicon["irony_markers"] = irony_markers
+
+    counts.update(_promote_topics(conn, keywords, lcfg, rejected))
+
+    atomic_write_json(LEXICON_PATH, lexicon,
+                      backup_keep=lcfg["backup_keep"], validator=validate_lexicon)
+    atomic_write_json(KEYWORDS_PATH, keywords,
+                      backup_keep=lcfg["backup_keep"], validator=validate_keywords)
+
+    log.info("승격 결과: learned +%d, ambiguous +%d, irony +%d, "
+             "candidates +%d, discovered +%d, 제거 %d",
+             counts["learned"], counts["ambiguous"], counts["irony"],
+             counts["candidates"], counts["discovered"], counts["evicted"])
+    return counts
+
+
+def _is_junk(topic: str, rejected: dict) -> bool:
+    """주제어로 쓸모없는 말: 거절 목록, 1글자, 한글·영문이 없는 것(숫자·기호만)."""
+    return (topic in rejected["topics"] or len(topic) < 2
+            or not re.search(r"[가-힣A-Za-z]", topic))
+
+
+def _drop_pending(keywords: dict, term: str) -> bool:
+    """candidates·discovered 에서 term 을 뺀다. 뺀 게 있으면 True."""
+    hit = False
+    for g in keywords["groups"]:
+        if term in (g.get("candidates") or []):
+            g["candidates"].remove(term)
+            hit = True
+    before = len(keywords.get("discovered") or [])
+    keywords["discovered"] = [d for d in keywords.get("discovered") or []
+                              if d.get("term") != term]
+    return hit or len(keywords["discovered"]) < before
+
+
+def move_keyword(cfg: dict, term: str, group_id: str) -> bool:
+    """승인 대기 주제어를 다른 그룹의 candidates 로 옮긴다 (discovered → 그룹 후보 포함)."""
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    target = next((g for g in keywords["groups"] if g["id"] == group_id), None)
+    if target is None:
+        log.error("그룹 '%s' 가 없다. 가능한 id: %s", group_id,
+                  ", ".join(g["id"] for g in keywords["groups"]))
+        return False
+    if not _drop_pending(keywords, term):
+        log.error("'%s' 는 승인 대기 목록에 없다", term)
+        return False
+    target.setdefault("candidates", []).append(term)
+    atomic_write_json(KEYWORDS_PATH, keywords,
+                      backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("'%s' 를 그룹 %s 후보로 옮겼다", term, group_id)
+    return True
+
+
+def _promote_topics(conn, keywords: dict, lcfg: dict, rejected: dict) -> dict:
+    """주제어를 그룹 candidates 또는 discovered 로 올린다. terms 는 건드리지 않는다."""
+    counts = {"candidates": 0, "discovered": 0}
+    groups = keywords["groups"]
+    term_to_group = {}
+    for g in groups:
+        for t in g.get("terms") or []:
+            term_to_group[t] = g
+        g.setdefault("candidates", [])
+        # 거절 목록이 나중에 늘어도 이미 올라간 쓰레기가 남지 않게 매번 다시 거른다
+        g["candidates"] = [c for c in g["candidates"] if not _is_junk(c, rejected)]
+    discovered = {d["term"]: d for d in keywords.get("discovered") or []
+                  if isinstance(d, dict) and "term" in d
+                  and not _is_junk(d["term"], rejected)}
+
+    rows = conn.execute(
+        "SELECT * FROM topic_stats WHERE n >= ? AND promoted = 0",
+        (lcfg["topic_min_n"],))
+    for row in rows:
+        topic = row["topic"]
+        if _is_junk(topic, rejected) or topic in term_to_group:
+            continue
+        try:
+            buckets = json.loads(row["buckets_json"]) or []
+        except json.JSONDecodeError:
+            log.warning("topic_stats['%s'].buckets_json 파싱 실패 — 건너뜀", topic)
+            continue
+        # 한 이슈의 단발성 단어를 배제: 서로 다른 시간 버킷에 나타나야 한다
+        if len(set(buckets)) < lcfg["topic_min_buckets"]:
+            continue
+
+        host = _match_group(topic, groups)
+        avg = row["score_sum"] / row["n"] if row["n"] else 0.0
+        if host is not None:
+            if topic not in host["candidates"]:
+                host["candidates"].append(topic)
+                counts["candidates"] += 1
+                log.info("candidates 승격: '%s' → 그룹 %s (n=%d, 버킷 %d개) "
+                         "— 집계 미반영, 승인 대기",
+                         topic, host["id"], row["n"], len(set(buckets)))
+        elif topic not in discovered:
+            discovered[topic] = {
+                "term": topic, "n": row["n"],
+                "avg_sentiment": round(avg, 3),
+                "first_seen": row["first_seen"],
+            }
+            counts["discovered"] += 1
+            log.info("discovered 승격: '%s' (n=%d, 평균감성 %+.2f) "
+                     "— 집계 미반영, 승인 대기", topic, row["n"], avg)
+        else:
+            discovered[topic].update(
+                {"n": row["n"], "avg_sentiment": round(avg, 3)})
+        conn.execute("UPDATE topic_stats SET promoted=1, mapped_group=? "
+                     "WHERE topic=?", (host["id"] if host else None, topic))
+
+    keywords["discovered"] = sorted(
+        discovered.values(), key=lambda d: -d.get("n", 0))[:200]
+    return counts
+
+
+def _match_group(topic: str, groups: list):
+    """주제어가 기존 그룹 terms 와 부분 문자열로 겹치면 그 그룹에 붙인다."""
+    for g in groups:
+        for t in g.get("terms") or []:
+            if len(t) >= 2 and (t in topic or topic in t):
+                return g
+    return None
+
+
+# ------------------------------------------------- 사람이 검토하는 경로
+
+def review(conn, cfg: dict) -> dict:
+    lexicon = load_json(LEXICON_PATH, "lexicon.json")
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    learned = sorted((lexicon.get("learned") or {}).items(),
+                     key=lambda kv: -(kv[1].get("n", 0) * kv[1].get("agree", 0)))
+    ambiguous = sorted((lexicon.get("ambiguous") or {}).items(),
+                       key=lambda kv: -kv[1].get("n", 0))
+    candidates = [(g["id"], c) for g in keywords["groups"]
+                  for c in g.get("candidates") or []]
+    pending = conn.execute(
+        "SELECT COUNT(*) AS c FROM term_stats WHERE promoted=0 AND n < ?",
+        (cfg["learn"]["term_min_n"],)).fetchone()["c"]
+    return {
+        "learned": learned,
+        "ambiguous": ambiguous,
+        "irony_markers": lexicon.get("irony_markers") or [],
+        "candidates": candidates,
+        "discovered": keywords.get("discovered") or [],
+        "pending_terms": pending,
+    }
+
+
+def promote_terms(cfg: dict, terms: list) -> int:
+    """learned → 사람 편집 영역(negative/positive)으로 옮긴다."""
+    lexicon = load_json(LEXICON_PATH, "lexicon.json")
+    learned = lexicon.get("learned") or {}
+    moved = 0
+    for term in terms:
+        info = learned.get(term)
+        if info is None:
+            log.warning("'%s' 는 learned 에 없다 — 건너뛴다", term)
+            continue
+        score = float(info["score"])
+        bucket = "positive" if score > 0 else "negative"
+        lexicon.setdefault(bucket, {})[term] = score
+        learned.pop(term)
+        moved += 1
+        log.info("'%s' 를 %s 로 승격했다 (score=%+.2f)", term, bucket, score)
+    if moved:
+        lexicon["learned"] = learned
+        atomic_write_json(LEXICON_PATH, lexicon,
+                          backup_keep=cfg["learn"]["backup_keep"],
+                          validator=validate_lexicon)
+    return moved
+
+
+def promote_keyword(cfg: dict, term: str, group_id: str) -> bool:
+    """candidates/discovered → 그룹 terms. 이제부터 지표 집계에 들어간다."""
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    target = next((g for g in keywords["groups"] if g["id"] == group_id), None)
+    if target is None:
+        log.error("그룹 '%s' 가 없다. 가능한 id: %s", group_id,
+                  ", ".join(g["id"] for g in keywords["groups"]))
+        return False
+    if term in (target.get("terms") or []):
+        log.warning("'%s' 는 이미 그룹 %s 의 terms 에 있다", term, group_id)
+        return False
+
+    target.setdefault("terms", []).append(term)
+    _record_history(keywords, term, group_id, "added")
+    _drop_pending(keywords, term)
+    atomic_write_json(KEYWORDS_PATH, keywords,
+                      backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("'%s' 를 그룹 %s 의 terms 로 승격했다 — 다음 analyze 부터 집계에 반영된다",
+             term, group_id)
+    return True
+
+
+def _record_history(keywords: dict, term: str, group_id: str, action: str) -> None:
+    """키워드 추가·제거를 keywords.json 의 history 에 남긴다 (리포트가 신규/삭제 표시에 쓴다)."""
+    keywords.setdefault("history", []).append(
+        {"term": term, "group": group_id, "action": action, "at": now_str()[:16]})
+
+
+def remove_keyword(cfg: dict, term: str) -> bool:
+    """그룹 terms 에서 뺀다. 다음 analyze 부터 집계에서 빠지고, 리포트의 삭제 표로 간다."""
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    owner = next((g for g in keywords["groups"] if term in (g.get("terms") or [])), None)
+    if owner is None:
+        log.error("'%s' 는 어느 그룹 terms 에도 없다", term)
+        return False
+    owner["terms"].remove(term)
+    _record_history(keywords, term, owner["id"], "removed")
+    atomic_write_json(KEYWORDS_PATH, keywords,
+                      backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("'%s' 를 그룹 %s 의 terms 에서 제거했다", term, owner["id"])
+    return True
+
+
+def reject(cfg: dict, terms: list, kind: str = "terms") -> int:
+    """거절 목록에 넣어 다시 승격되지 않게 한다. 기존 학습 항목도 제거한다."""
+    try:
+        data = load_json(REJECTED_PATH, "rejected.json")
+    except (OSError, json.JSONDecodeError):
+        data = {"terms": [], "topics": []}
+    bucket = data.setdefault(kind, [])
+    added = 0
+    for t in terms:
+        if t not in bucket:
+            bucket.append(t)
+            added += 1
+    atomic_write_json(REJECTED_PATH, data, backup_keep=cfg["learn"]["backup_keep"])
+    if kind == "topics":  # 주제어 거절 = 대시보드의 삭제. 승인 대기에서도 뺀다
+        keywords = load_json(KEYWORDS_PATH, "keywords.json")
+        if sum(_drop_pending(keywords, t) for t in terms):
+            atomic_write_json(KEYWORDS_PATH, keywords,
+                              backup_keep=cfg["learn"]["backup_keep"],
+                              validator=validate_keywords)
+
+    lexicon = load_json(LEXICON_PATH, "lexicon.json")
+    changed = False
+    for t in terms:
+        for area in ("learned", "ambiguous"):
+            if t in (lexicon.get(area) or {}):
+                lexicon[area].pop(t)
+                changed = True
+                log.info("'%s' 를 %s 에서 제거했다 (거절)", t, area)
+        if t in (lexicon.get("irony_markers") or []):
+            lexicon["irony_markers"].remove(t)
+            changed = True
+            log.info("'%s' 를 irony_markers 에서 제거했다 (거절)", t)
+    if changed:
+        atomic_write_json(LEXICON_PATH, lexicon,
+                          backup_keep=cfg["learn"]["backup_keep"],
+                          validator=validate_lexicon)
+    log.info("거절 목록에 %d건 추가했다 (%s)", added, kind)
+    return added

@@ -1,0 +1,118 @@
+{
+  "board": {
+    "come_idx": 6271,
+    "list_url": "https://www.inven.co.kr/board/lostark/6271",
+    "detail_url": "https://www.inven.co.kr/board/lostark/6271/{uid}",
+    "comment_api": "https://www.inven.co.kr/common/board/comment.json.php",
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  },
+  "sources": {
+    "inven": {"label": "인벤", "db": "loa.db",
+              "post_url": "https://www.inven.co.kr/board/lostark/6271/{uid}"},
+    "arca": {"label": "아카", "db": "arca.db",
+             "post_url": "https://arca.live/b/lostark/{uid}",
+             "list_url": "https://arca.live/b/lostark",
+             "delay": 1.0, "max_pages": 100, "body": "all"},
+    "dc": {"label": "디시", "db": "dc.db", "gall_id": "lostark",
+           "post_url": "https://gall.dcinside.com/board/view/?id=lostark&no={uid}",
+           "list_url": "https://gall.dcinside.com/board/lists/?id=lostark",
+           "delay": 1.0, "max_pages": 100, "body": "all"}
+  },
+  "collect": {
+    "delay": 0.6,
+    "jitter": 0.3,
+    "timeout": 30,
+    "max_retries": 3,
+    "max_consecutive_failures": 5,
+    "max_pages": 600,
+    "hot_comment_threshold": 5,
+    "hot_recommend_threshold": 10,
+    "hot_max_per_hour": 60,
+    "refresh_metrics_hours": 24,
+    "anchors_per_page": 2
+  },
+  "sentiment": {
+    "neutral_band": 0.15,
+    "ambiguous_score_band": 0.25,
+    "ambiguous_min_title_len": 8,
+    "llm_batch_size": 20,
+    "llm_timeout": 180,
+    "llm_model": "haiku",
+    "claude_cli_path": null,
+    "body_excerpt_chars": 300,
+    "llm_max_per_run": 600,
+    "offtopic_patterns": [
+      "(?<![가-힣])롤(?![백링러케플린])", "롤드컵", "LCK", "(?<![A-Za-z0-9])T1(?![0-9])", "페이커", "쵸비", "젠지", "BLG",
+      "월즈", "피파", "피온", "FC ?온라인", "FC ?모바일",
+      "정치", "대통령", "국회", "선거", "탄핵", "민주당", "국민의힘", "국힘", "윤석열", "이재명"
+    ]
+  },
+  "learn": {
+    "enabled": true,
+    "term_min_n": 5,
+    "term_min_agree": 0.8,
+    "term_min_len": 2,
+    "term_max_len": 10,
+    "irony_ratio_threshold": 0.3,
+    "learned_max_entries": 500,
+    "topic_min_n": 10,
+    "topic_min_buckets": 2,
+    "backup_keep": 24
+  },
+  "analyze": {
+    "volume_baseline_days": 7,
+    "volume_z_threshold": 2.5,
+    "ngram_baseline_hours": 48,
+    "ngram_min_count": 5,
+    "ngram_z_threshold": 2.5,
+    "ngram_min_len": 2,
+    "ngram_max_len": 4,
+    "burst_window_minutes": 30,
+    "burst_min_authors": 4,
+    "repeat_author_threshold": 3,
+    "persistence_sustain_ratio": 0.25,
+    "persistence_halflife_ratio": 0.5,
+    "ngram_min_baseline_posts": 300,
+    "coordination_min_known_authors": 300,
+    "ngram_min_lift": 3.0
+  },
+  "publish": {"enabled": true, "project": "loa-opinion"},
+  "report": {
+    "default_hours": 24,
+    "top_authors": 15,
+    "top_keywords": 20,
+    "top_posts_per_hour": 1,
+    "archive_keep": 720,
+    "cloud_stopwords": ["로아", "로스트아크", "로스트 아크"],
+    "focus_topics": [
+      {
+        "label": "8주년 이벤트",
+        "terms": [
+          "8주년"
+        ]
+      },
+      {
+        "label": "이병탁",
+        "terms": [
+          "이병탁",
+          "병탁"
+        ]
+      },
+      {
+        "label": "전재학",
+        "terms": [
+          "전재학",
+          "재학"
+        ]
+      },
+      {
+        "label": "라이브 방송",
+        "terms": [
+          "라방",
+          "라이브방송",
+          "라이브 방송"
+        ]
+      }
+    ]
+  }
+}

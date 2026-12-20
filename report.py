@@ -1,0 +1,1807 @@
+"""자체포함 HTML 리포트 — 외부 CDN·JS 프레임워크 없음, 인라인 SVG 차트.
+
+디자인 월드는 개표방송 개표현황(surface brief 의 Direction contract 참조).
+월드는 타이포·팔레트·밀도·시그니처 동작 네 가지만 보탠다 — 레이아웃·내비게이션·
+컨트롤은 표준 웹 구성요소다. 시그니처 동작은 시간대별 개표 추이판.
+"""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+import math
+import re
+from datetime import timedelta
+from pathlib import Path
+
+from common import BASE_DIR, get_logger, parse_ts
+
+log = get_logger("report")
+
+FONT_PATH = BASE_DIR / "assets" / "archivo-narrow-latin.woff2"
+
+# 섹션당 행 예산 — 표가 무한히 늘어나지 않는다 (끌어올린 규율)
+BUDGET = {"keywords": 14, "spikes": 10, "pending": 12, "authors": 12,
+          "bursts": 8, "posts": 14, "repeaters": 8}
+
+
+COLS3 = (("all", "전체"), ("inven", "인벤"), ("dc", "디시"), ("arca", "아카"))
+COLS2 = COLS3[1:]
+
+
+def render(datas: dict, cfg: dict) -> str:
+    """datas = {"all": 합산 분석, "inven": ..., "arca": ...}. 소스 DB 가 없으면 키가 빠진다."""
+    d0 = datas["all"]
+    urls = {k: v["post_url"] for k, v in cfg["sources"].items()}
+    for d in datas.values():
+        d["_urls"] = urls
+    rng = d0["range"]
+    buckets = rng["buckets"]
+    engine_mode, engine_note = _engine_mode(d0["quality"], (datas.get("inven") or {}).get("last_run"))
+    an = lambda d: (_block_anomaly(d, buckets, d["hourly"]) if not _baseline_note(d)
+                    else '<p class="empty">직전 7일 기준선이 아직 없다</p>')
+
+    parts = [
+        "<!DOCTYPE html>",
+        '<html lang="ko"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>로아 커뮤니티 여론 %s</title>" % _esc(rng["end"][:13]),
+        "<style>%s%s</style>" % (_font_face(), CSS),
+        "</head><body>",
+        _header(datas, engine_mode, engine_note),
+        '<div class="band"><div class="wrap">',
+        _row("종합 요약 (최근 3시간)", datas, COLS3,
+             lambda d: _sum_news(d) + '<h3 class="sub-h">현재 여론</h3>' + _sum_grade(d),
+             note=GRADE_NOTE),
+        _row("주요 키워드", datas, COLS3, _sum_cloud,
+             note="크기는 등장 글 수, 색은 그 글들의 평균 감성"),
+        _baseline_note(d0),
+        _row("이상 감지", datas, COLS3, an, note=ANOMALY_NOTE % _num(d0.get("_zthr", 2.5), 1),
+             empty="평소와 다르지 않다", skip_if_empty=True),
+        _row("구간 여론 방향", datas, COLS3, lambda d: _block_direction(d, buckets, d["hourly"])),
+        _row("주도 지수", datas, COLS3, _block_coordination, note=COORD_NOTE),
+        "</div></div>",
+        '<main class="wrap">',
+        _section_query(d0),
+        _section_trend(datas, buckets),
+        _section_heatmap(d0, buckets),
+        _section_split_heatmap(datas, buckets),
+        _section_keywords(d0),
+        _section_split_keywords(datas),
+        _pending_link(d0),
+        '<details class="etc"><summary>기타: 작성자, 대표 글</summary>',
+        _row("작성자", datas, COLS2, _section_actors, cls="sub"),
+        _row("대표 글", datas, COLS2, _section_posts, cls="sub"),
+        "</details>",
+        _footnotes(datas, cfg),
+        "</main>",
+        _script(),
+        _copy_script(),
+        _kw_modal(datas),
+        "</body></html>",
+    ]
+    out = "".join(parts)
+    log.info("리포트 렌더링: %d자 (글 %d, 버킷 %d)", len(out), d0["totals"]["posts"], len(buckets))
+    return out
+
+
+def _row(title, datas, cols, fn, note="", empty="자료 없음", cls="", skip_if_empty=False) -> str:
+    """같은 블록을 소스별 열로 나란히. 블록 자체의 제목·설명은 행 제목으로 올린다."""
+    cells, filled = [], 0
+    for key, label in cols:
+        d = datas.get(key)
+        body = fn(d) if d else ""
+        body = re.sub(r'<p class="lede">.*?</p>', "", re.sub(r"<h2>.*?</h2>", "", body, count=1),
+                      count=1)
+        filled += bool(body)
+        cells.append('<div class="cell"><h3 class="src src-%s">%s</h3>%s</div>' % (
+            key, label, body or '<p class="empty">%s</p>' % _esc(empty)))
+    if skip_if_empty and not filled:
+        return ""
+    return ('<section class="row %s"><h2>%s</h2><div class="cols c%d">%s</div>%s</section>' % (
+        cls, _esc(title), len(cols), "".join(cells),
+        '<p class="hint">%s</p>' % note if note else ""))
+
+
+def _post_url(p, d) -> str:
+    return d["_urls"][p.get("source") or d["source"]].format(uid=p["uid"])
+
+
+GRADE_NOTE = ("여론 지수는 글이 얼마나 많은지가 아니라 <b>분위기</b>다. "
+              "−1(전부 부정)에서 +1(전부 긍정)까지이고, 반응 많은 글에 가중한다. "
+              "±0.10 안은 중립, ±0.30 밖은 매우. "
+              "직전 대비는 그 지수가 앞 3시간보다 얼마나 올랐는지다(+는 덜 부정적).")
+ANOMALY_NOTE = ("z는 그 시간 글 수가 평소(직전 7일 같은 시각)와 얼마나 다른지다. "
+                "0이면 평소대로, +는 많고 −는 적다. ±%s를 넘으면 이상으로 본다. "
+                "급등 표현은 평소보다 갑자기 많이 쓰인 표현이고, 자동 발견이라 집계에는 "
+                "들어가지 않는다.")
+COORD_NOTE = ("주도 지수는 최근 3시간 동안 소수 작성자가 게시판 흐름을 끌고 가는 정도(0~100)다. "
+              "상위 5인 집중도는 글을 가장 많이 쓴 5명의 몫(40%면 만점), "
+              "1인 반복 작성도는 한 사람이 한 시간에 3건 이상 쓴 글의 비중(25%면 만점, 잡담 제외), "
+              "키워드 집중도는 30분 안에 서로 다른 4명 이상이 같은 키워드 그룹을 같은 감정(긍정 또는 부정)으로 "
+              "쓴 경우의 수(5건이면 만점), "
+              "신규 작성자 작성비중은 이전에 본 적 없는 닉네임이 쓴 글의 비중(60%면 만점)이다. "
+              "상위 5명 비중(CR5)은 글을 가장 많이 쓴 5명의 몫, "
+              "쏠림(HHI)은 0이면 여럿이 고르게 1이면 한 명이 다 쓴 것, "
+              "불균등(지니)은 0이면 모두 같은 수를 쓰고 1에 가까우면 소수가 몰아 쓴 것이다. "
+              "통계적 신호이며 실제 조작을 증명하지 않는다.")
+
+
+def _baseline_note(d) -> str:
+    anom = d["anomaly"]
+    if any((anom.get(b) or {}).get("z") is not None for b in d["range"]["buckets"]):
+        return ""
+    return ('<p class="hint">이상 감지: 직전 7일 동시간대 기준선이 아직 없어 '
+            '판정하지 않았다</p>')
+
+
+# ------------------------------------------------------------- 자원
+
+def _font_face() -> str:
+    """압축 그로테스크를 base64 로 심는다 — 뷰어 쪽 외부 의존을 0으로 둔다."""
+    try:
+        raw = FONT_PATH.read_bytes()
+    except OSError as e:
+        log.warning("표식 서체를 읽지 못했다 (%s): %s — 시스템 스택으로 떨어진다",
+                    FONT_PATH, e)
+        return ""
+    b64 = base64.b64encode(raw).decode("ascii")
+    return ("@font-face{font-family:'Tally';font-style:normal;"
+            "font-weight:400 700;font-display:block;"
+            "src:url(data:font/woff2;base64,%s) format('woff2');"
+            "unicode-range:U+0000-00FF,U+2212,U+2013,U+2014;}" % b64)
+
+
+def _esc(v) -> str:
+    return html.escape("" if v is None else str(v), quote=True)
+
+
+def _num(v, digits=2, plus=False, dash="-") -> str:
+    if v is None:
+        return dash
+    fmt = "%+.*f" if plus else "%.*f"
+    return fmt % (digits, v)
+
+
+def _pct(v, digits=1, dash="-") -> str:
+    return dash if v is None else "%.*f%%" % (digits, 100 * v)
+
+
+def _hour_label(bucket: str) -> str:
+    return bucket[11:13] if len(bucket) >= 13 else bucket
+
+
+def _mask(name: str, on: bool) -> str:
+    if not on or not name:
+        return name or ""
+    if len(name) <= 2:
+        return name[0] + "*"
+    return name[0] + "*" * (len(name) - 2) + name[-1]
+
+
+# --------------------------------------------------- 헤더 (남색 필드)
+
+def _engine_mode(q: dict, last_run) -> tuple:
+    reason = (last_run or {}).get("degraded_reason") if last_run else None
+    engines = q.get("engines") or {}
+    if reason in ("cli_not_found", "cli_error"):
+        return "사전 전용", "claude CLI 를 쓸 수 없어 강등됨 (%s)" % reason
+    if reason == "llm_disabled_by_flag":
+        return "사전 전용", "--no-llm 으로 실행됨"
+    if engines.get("lexicon_fallback"):
+        return "하이브리드", "LLM 미적용 %d건은 사전 결과 유지" % engines["lexicon_fallback"]
+    if engines.get("llm"):
+        return "하이브리드", None
+    return "사전 전용", "LLM 재판정 기록이 없다"
+
+
+def _header(datas: dict, engine_mode: str, engine_note) -> str:
+    data = datas["all"]
+    rng, q, tot = data["range"], data["quality"], data["totals"]
+    missing = sum((d.get("last_run") or {}).get("skipped") or 0 for d in datas.values())
+    per_src = ", ".join("%s %d" % (lab, datas[k]["totals"]["posts"])
+                        for k, lab in COLS2 if k in datas)
+    rows = [
+        ("추정 시각", _pct(q["estimated_ratio"]),
+         "목록에 시각이 없는 과거 글을 글번호 보간으로 추정한 비율"),
+        ("수집 누락", "%d건" % missing, "직전 실행에서 건너뛴 행 수"),
+        ("사전 커버리지", _pct(q["lexicon_coverage"]),
+         "매칭어가 하나라도 있는 글의 비율"),
+        ("LLM 재판정", _pct(q["llm_ratio"]),
+         "사전이 애매하다고 본 비율. 학습이 되면 내려간다"),
+    ]
+    cells = "".join(
+        '<div class="q"><dt>%s</dt><dd class="tnum">%s</dd>'
+        '<p class="qh">%s</p></div>' % (_esc(k), _esc(v), _esc(h))
+        for k, v, h in rows)
+    note = ('<p class="badge-note">%s</p>' % _esc(engine_note)) if engine_note else ""
+    degraded = " degraded" if engine_mode == "사전 전용" else ""
+    return (
+        '<header class="field">'
+        '<div class="wrap head">'
+        '<div class="head-id">'
+        '<h1>로아 커뮤니티 여론 (인벤, 디시, 아카)</h1>'
+        '<p class="period tnum">%s → %s</p>'
+        '<p class="meta">생성 %s, 글 <span class="tnum">%s</span> (%s)'
+        ', 댓글 <span class="tnum">%s</span>'
+        ', 시간당 <span class="tnum">%s</span></p>'
+        '<p class="badge%s">감성 엔진: %s</p>%s'
+        "</div>"
+        '<dl class="quality">%s</dl>'
+        "</div></header>" % (
+            _esc(rng["start"]), _esc(rng["end"]), _esc(data["generated_at"]),
+            _esc(tot["posts"]), _esc(per_src), _esc(tot["comments"]),
+            _num(tot["posts_per_hour"], 0), degraded, _esc(engine_mode), note,
+            cells))
+
+
+# ------------------------------------------- 동등 3블록 (같은 비중)
+
+def _block_anomaly(data, buckets, hourly) -> str:
+    anom = data["anomaly"]
+    ranked = sorted(
+        (b for b in buckets if (anom.get(b) or {}).get("z") is not None),
+        key=lambda b: -abs(anom[b]["z"]))
+    usable = [b for b in ranked if abs(anom[b]["z"]) >= data.get(
+        "_zthr", 2.5)] if ranked else []
+    if not usable and not (data["spikes"].get("items") or []):
+        return ""   # 실제 이상이 있을 때만 띄운다 (기준선 없음은 요약 행에 적는다)
+
+    if not ranked:
+        # 베이스라인이 없어도 빈 칸으로 두지 않는다 — 구간 안 시간별 분량은 보여준다
+        vol = [(b, (hourly.get(b) or {}).get("posts", 0)) for b in buckets]
+        peak = max((n for _, n in vol), default=0) or 1
+        rowsv = "".join(
+            '<li><span class="hh tnum">%s시</span>'
+            '<span class="vbar"><i style="width:%.1f%%"></i></span>'
+            '<span class="tnum">%d</span></li>' % (
+                _hour_label(b), 100.0 * n / peak, n) for b, n in vol)
+        body = ('<p class="empty">직전 7일 동시간대 자료가 없어 z-score 를 낼 수 없다. '
+                '며칠 쌓이면 나온다. 그동안 구간 안 분량만 보인다.</p>'
+                '<ul class="zlist vol">%s</ul>' % rowsv)
+    elif not usable:
+        top = ranked[0]
+        body = ('<p class="calm">임계(z 2.5) 넘는 시간대가 없다. '
+                '가장 벗어난 시각은 %s시 <span class="tnum">z %s</span>'
+                ' (글 %d, 평소 %s).</p>' % (
+                    _hour_label(top), _num(anom[top]["z"], 2, plus=True),
+                    anom[top]["count"], _num(anom[top]["baseline_mean"], 0)))
+    else:
+        items = []
+        for b in usable[:5]:
+            a = anom[b]
+            items.append(
+                '<li><span class="hh tnum">%s시</span>'
+                '<span class="z tnum %s">z %s</span>'
+                '<span class="aux tnum">글 %d, 평소 %s%s</span></li>' % (
+                    _hour_label(b), "hot" if a["z"] > 0 else "cold",
+                    _num(a["z"], 2, plus=True), a["count"],
+                    _num(a["baseline_mean"], 0),
+                    (" (%.1f배)" % (a["count"] / a["baseline_mean"]))
+                    if a["baseline_mean"] else ""))
+        body = '<ul class="zlist">%s</ul>' % "".join(items)
+
+    sp = data["spikes"]
+    spikes = (sp.get("items") or [])[:6]
+    spike_note = sp.get("note")
+    if spikes:
+        chips = "".join(
+            '<li><span class="term">%s</span>'
+            '<span class="tnum">%d회, z %s</span></li>' % (
+                _esc(s["term"]), s["count"], _num(s["z"], 1))
+            for s in spikes)
+        spike_html = '<h3>급등 표현</h3><ul class="chips">%s</ul>' % chips
+    elif spike_note:
+        # 빈 결과와 '재보지 않음'은 다르게 말한다
+        spike_html = ('<h3>급등 표현</h3><p class="empty">%s</p>'
+                      % _esc(spike_note))
+    else:
+        spike_html = ('<h3>급등 표현</h3>'
+                      '<p class="empty">임계(z %s) 넘는 표현이 없다</p>'
+                      % _num(data["_zspike"], 1))
+
+    return ('<section class="blk blk-anom"><h2>이상 감지</h2>%s%s</section>'
+            % (body, spike_html))
+
+
+def _block_direction(data, buckets, hourly) -> str:
+    """여론 방향 — 표식 수치는 반드시 최근 이력과 변곡 지점을 함께 보인다."""
+    tot = data["totals"]
+    idx = tot["index"]
+    series = [(b, (hourly.get(b) or {}).get("index")) for b in buckets]
+    have = [(b, v) for b, v in series if v is not None]
+
+    prev = have[-2][1] if len(have) >= 2 else None
+    cur = have[-1][1] if have else None
+    delta = (cur - prev) if (cur is not None and prev is not None) else None
+
+    # 변곡 지점: 시간 간 변화가 가장 큰 곳
+    onset = None
+    if len(have) >= 2:
+        swings = [(abs(have[i][1] - have[i - 1][1]), have[i][0])
+                  for i in range(1, len(have))]
+        biggest = max(swings)
+        if biggest[0] >= 0.08:
+            onset = biggest[1]
+
+    spark = _index_history(series, onset)
+    decided = tot["pos"] + tot["neu"] + tot["neg"]
+    bands = ""
+    if decided:
+        bands = ('<div class="ratio" role="img" aria-label="긍정 %d, 중립 %d, 부정 %d">'
+                 '<span class="r-pos" style="flex:%d"></span>'
+                 '<span class="r-neu" style="flex:%d"></span>'
+                 '<span class="r-neg" style="flex:%d"></span></div>'
+                 '<ul class="legend">'
+                 '<li><i class="sw pos"></i>긍정 <b class="tnum">%s</b>'
+                 '<span class="tnum aux">%d</span></li>'
+                 '<li><i class="sw neu"></i>중립 <b class="tnum">%s</b>'
+                 '<span class="tnum aux">%d</span></li>'
+                 '<li><i class="sw neg"></i>부정 <b class="tnum">%s</b>'
+                 '<span class="tnum aux">%d</span></li></ul>' % (
+                     tot["pos"], tot["neu"], tot["neg"],
+                     tot["pos"], tot["neu"], tot["neg"],
+                     _pct(tot["pos"] / decided, 0), tot["pos"],
+                     _pct(tot["neu"] / decided, 0), tot["neu"],
+                     _pct(tot["neg"] / decided, 0), tot["neg"]))
+
+    cons = [h["consensus"] for h in hourly.values() if h["consensus"] is not None]
+    cons_n = sum(h["consensus_n"] for h in hourly.values())
+    cons_html = ""
+    if cons:
+        avg = sum(cons) / len(cons)
+        cons_html = ('<p class="consensus">댓글 동조도 '
+                     '<b class="tnum %s">%s</b>'
+                     '<span class="aux tnum">투표 %d건</span></p>' % (
+                         "pos" if avg >= 0 else "neg", _num(avg, 2, plus=True),
+                         cons_n))
+
+    unscored = ('<p class="hint">판정 안 된 글 <span class="tnum">%d</span>건은 '
+                '분포에서 제외했다</p>' % tot["unscored"]) if tot["unscored"] else ""
+
+    return ('<section class="blk blk-dir"><h2>여론 방향</h2>'
+            '<p class="tally"><span class="tally-n tnum %s">%s</span>'
+            '<span class="tally-d">%s</span></p>'
+            '%s%s%s%s</section>' % (
+                _sign_class(idx), _num(idx, 2, plus=True),
+                _delta_mark(delta), spark, bands, cons_html, unscored))
+
+
+def _sign_class(v) -> str:
+    if v is None:
+        return "flat"
+    return "pos" if v > 0.02 else "neg" if v < -0.02 else "flat"
+
+
+def _delta_mark(delta) -> str:
+    if delta is None:
+        return '<span class="aux">직전 시간 비교 불가</span>'
+    cls = "pos" if delta > 0 else "neg" if delta < 0 else "flat"
+    arrow = (ARROW_UP if delta > 0 else ARROW_DOWN if delta < 0 else "")
+    return ('<span class="delta %s">%s<span class="tnum">%s</span>'
+            '<span class="aux">직전 시간 대비</span></span>' % (
+                cls, arrow, _num(delta, 2, plus=True)))
+
+
+ARROW_UP = ('<svg class="ico" viewBox="0 0 12 12" aria-hidden="true">'
+            '<path d="M6 10V2.6M6 2.2 2.6 5.6M6 2.2 9.4 5.6" fill="none"/></svg>')
+ARROW_DOWN = ('<svg class="ico" viewBox="0 0 12 12" aria-hidden="true">'
+              '<path d="M6 2v7.4M6 9.8 2.6 6.4M6 9.8 9.4 6.4" fill="none"/></svg>')
+WARN = ('<svg class="ico" viewBox="0 0 12 12" aria-hidden="true">'
+        '<path d="M6 1.6 11 10.4H1zM6 4.8v2.6M6 8.6v.6" fill="none"/></svg>')
+
+
+def _index_history(series, onset) -> str:
+    """표식 수치의 최근 이력 — 변곡 지점에 표시를 둔다."""
+    pts = [(i, v) for i, (_, v) in enumerate(series) if v is not None]
+    if len(pts) < 2:
+        return '<p class="hint">이력을 그릴 자료가 모자라다</p>'
+    w, h = 300, 46
+    n = max(1, len(series) - 1)
+    lim = max(0.25, max(abs(v) for _, v in pts))
+
+    def X(i):
+        return round(i / n * w, 1)
+
+    def Y(v):
+        return round(h / 2 - (v / lim) * (h / 2 - 3), 1)
+
+    line = " ".join("%s%s,%s" % ("M" if k == 0 else "L", X(i), Y(v))
+                    for k, (i, v) in enumerate(pts))
+    marks = ['<path class="hs-zero" d="M0,%s H%s"/>' % (h / 2, w),
+             '<path class="hs-line" d="%s"/>' % line]
+    if onset is not None:
+        oi = next((i for i, (b, _) in enumerate(series) if b == onset), None)
+        if oi is not None:
+            ov = series[oi][1]
+            marks.append('<path class="hs-onset" d="M%s,0 V%s"/>' % (X(oi), h))
+            if ov is not None:
+                marks.append('<circle class="hs-dot" cx="%s" cy="%s" r="2.6"/>'
+                             % (X(oi), Y(ov)))
+    last_i, last_v = pts[-1]
+    marks.append('<circle class="hs-now" cx="%s" cy="%s" r="3"/>'
+                 % (X(last_i), Y(last_v)))
+    caption = ("변곡 %s시" % _hour_label(onset)) if onset else "변곡 없음"
+    return ('<figure class="hist"><svg viewBox="0 0 %d %d" '
+            'preserveAspectRatio="none" role="img" '
+            'aria-label="여론 지수 시간별 이력">%s</svg>'
+            '<figcaption><span class="tnum">%s시–%s시</span>'
+            '<span class="aux">%s</span></figcaption></figure>' % (
+                w, h, "".join(marks), _hour_label(series[0][0]),
+                _hour_label(series[-1][0]), _esc(caption)))
+
+
+def _block_coordination(data) -> str:
+    c = data.get("coord3") or data["coordination"]
+    if c.get("score") is None:
+        return ('<section class="blk blk-coord"><h2>주도 지수</h2>'
+                '<p class="empty">%s</p></section>'
+                % _esc(c.get("reason", "자료 부족")))
+
+    bars = "".join(
+        '<li><span class="pl">%s</span>'
+        '<span class="pbar"><i style="width:%.1f%%"></i></span>'
+        '<span class="pv tnum">%s</span>'
+        '<span class="pw aux tnum">반영 %s</span></li>' % (
+            _esc(k), 100 * v, _num(v, 2), _num(c["weights"][k], 2))
+        for k, v in c["parts"].items())
+
+    stats = [
+        ("상위 5명 비중 (CR5)", _pct(c["cr5"], 1),
+         "글을 가장 많이 쓴 5명이 전체 글의 몇 %를 썼나"),
+        ("쏠림 (HHI)", _num(c["hhi"], 3),
+         "0에 가까우면 여러 사람이 고르게, 1이면 한 명이 다 씀"),
+        ("불균등 (지니)", _num(c["gini"], 3),
+         "0이면 모두 같은 수를 씀, 1에 가까우면 소수가 몰아 씀"),
+        ("고유 작성자", "%d" % c["unique_authors"], "구간 내 서로 다른 닉네임 수"),
+        ("신규 작성자 글", _pct(c["new_post_ratio"], 1),
+         "이 구간 전에 DB 에 없던 닉네임이 쓴 글의 비중"),
+        ("저레벨(≤30) 글", _pct(c["low_level_ratio"], 1),
+         "계정 레벨 30 이하가 쓴 글의 비중"),
+    ]
+    # 세 열에 같은 설명을 되풀이하지 않는다. 용어 풀이는 행 아래 한 번, 여기는 툴팁
+    rows = "".join(
+        '<div class="cs" title="%s"><dt>%s</dt><dd class="tnum">%s</dd></div>'
+        % (_esc(h), _esc(k), _esc(v)) for k, v, h in stats)
+
+    return ('<section class="blk blk-coord"><h2>주도 지수</h2>'
+            '<p class="gauge"><span class="g-n tnum g-%s">%s</span>'
+            '<span class="g-g">%s</span>'
+            '<span class="aux">0~100</span></p>'
+            '<ul class="parts">%s</ul>%s%s'
+            '<dl class="cstats">%s</dl>'
+            "</section>" % (
+                _grade_class(c["grade"]), _num(c["score"], 1), _esc(c["grade"]),
+                bars,
+                '<p class="hint">집중 키워드: %s</p>' % _esc(", ".join(
+                    "%s「%s」(%s·%d명 %s~)" % (
+                        b["label_text"], "·".join(b.get("terms") or []), b["polarity"],
+                        b["authors"], b["start"][11:]) for b in c.get("bursts") or [])
+                    or "없음"),
+                ('<p class="hint">%s</p>' % _esc(c["excluded_note"]))
+                if c.get("excluded_note") else "",
+                rows))
+
+
+def _grade_class(grade: str) -> str:
+    return {"높음": "hi", "주의": "mid"}.get(grade, "lo")
+
+
+# ------------------------------- 시그니처 동작: 시간대별 개표 추이판
+
+def _section_trend(datas, buckets) -> str:
+    """시간마다 사이트별(인벤, 아카, 디시) 막대를 나란히 쌓고, 여론 지수 선은 소스마다 따로."""
+    buckets = buckets[-12:]   # 차트는 현재 기준 12시간, 48시간 수치는 아래 상세표로
+    srcs = [(k, lab, datas[k]["hourly"]) for k, lab in COLS2 if k in datas]
+    if not buckets or not srcs:
+        return ""
+    w, h = 1000, 290
+    pad_l, pad_b, pad_t = 44, 42, 22
+    iw = w - pad_l - 44   # 오른쪽 여백은 여론 지수 축 글자 자리
+    ih = h - pad_b - pad_t
+    tot = lambda r: r["pos"] + r["neu"] + r["neg"]
+    peak = max(tot(hr[b]) for _, _, hr in srcs for b in buckets) or 1
+    slot = iw / len(buckets)
+    gap = 3.0
+    cw = min((slot * 0.8 - gap) / len(srcs), 36.0)
+    group_w = cw * len(srcs) + gap * (len(srcs) - 1)
+    base_y = pad_t + ih
+
+    bars, vals, caps, sub = [], [], [], []
+    for i, b in enumerate(buckets):
+        x0 = pad_l + i * slot + (slot - group_w) / 2
+        for j, (key, lab, hr) in enumerate(srcs):
+            r = hr[b]
+            x = x0 + j * (cw + gap)
+            cx = x + cw / 2
+            y = base_y
+            for cls in ("neg", "neu", "pos"):
+                if not r[cls]:
+                    continue
+                seg = r[cls] / peak * ih
+                y -= seg
+                bars.append('<rect class="bd %s s-%s" x="%.1f" y="%.1f" width="%.1f" '
+                            'height="%.1f"/>' % (cls, key, x, y, cw, seg))
+                if seg >= 13 and cw >= 16:   # 칸이 좁으면 숫자는 상세표에서 본다
+                    vals.append('<text class="bv" x="%.1f" y="%.1f">%d</text>'
+                                % (cx, y + seg / 2 + 4, r[cls]))
+            if tot(r):
+                vals.append('<text class="bt" x="%.1f" y="%.1f">%d</text>' % (cx, y - 5, tot(r)))
+            sub.append('<text class="xs" x="%.1f" y="%.1f">%s</text>'
+                       % (cx, base_y + 12, lab[0]))
+            if i:
+                pt = tot(hr[buckets[i - 1]])
+                if 0 < pt < tot(r):   # 앞 시간보다 글이 늘었다
+                    caps.append('<rect class="gain" x="%.1f" y="%.1f" width="%.1f" height="3"/>'
+                                % (x, base_y - tot(r) / peak * ih - 3, cw))
+
+    pts = {key: [(i, hr[b]["index"]) for i, b in enumerate(buckets)
+                 if hr[b]["index"] is not None] for key, _, hr in srcs}
+    lim = max([0.3] + [abs(v) for p in pts.values() for _, v in p])
+    IY = lambda v: pad_t + ih / 2 - (v / lim) * (ih / 2 - 8)
+    lines = []
+    for key, lab, _ in srcs:
+        p = pts[key]
+        if len(p) < 2:
+            continue
+        cx = lambda i: pad_l + i * slot + slot / 2
+        lines.append('<path class="idx i-%s" d="%s"/>' % (key, " ".join(
+            "%s%.1f,%.1f" % ("M" if k == 0 else "L", cx(i), IY(v))
+            for k, (i, v) in enumerate(p))))
+        lines += ['<circle class="idxd i-%s" cx="%.1f" cy="%.1f" r="2.4"/>' % (key, cx(i), IY(v))
+                  for i, v in p]
+
+    ticks = ['<text class="xt" x="%.1f" y="%d">%s시</text>'
+             % (pad_l + i * slot + slot / 2, h - 8, _hour_label(b)) for i, b in enumerate(buckets)]
+    grid = []
+    for frac in (0, 0.5, 1.0):
+        y = base_y - frac * ih
+        grid.append('<path class="yg" d="M%d,%.1f H%d"/>' % (pad_l, y, pad_l + iw))
+        grid.append('<text class="yt" x="%d" y="%.1f">%d</text>'
+                    % (pad_l - 8, y + 3.5, round(peak * frac)))
+    grid.append('<path class="zg" d="M%d,%.1f H%d"/>' % (pad_l, pad_t + ih / 2, pad_l + iw))
+    if lines:   # 지수 선의 축은 막대(글 수)와 다르다. 오른쪽에 따로 적는다
+        grid.append('<text class="yt idxt" x="%d" y="%.1f">긍정↑</text>'
+                    '<text class="yt idxt" x="%d" y="%.1f">0</text>'
+                    '<text class="yt idxt" x="%d" y="%.1f">부정↓</text>' % (
+                        w - 2, pad_t + 10, w - 2, pad_t + ih / 2 + 3.5, w - 2, base_y - 4))
+
+    legend = ('<li><i class="sw pos"></i>긍정</li><li><i class="sw neu"></i>중립</li>'
+              '<li><i class="sw neg"></i>부정</li>'
+              '<li><i class="sw gain"></i>글 수 증가 (앞 시간 대비)</li>')
+    legend += "".join('<li><i class="sw idx i-%s"></i>%s 여론 지수</li>' % (key, lab)
+                      for key, lab, _ in srcs if len(pts[key]) >= 2)
+    lede = ("시간마다 사이트별 막대가 나란히 선다: 인은 인벤, 디는 디시, 아는 아카의 글 수다. "
+            "색은 긍정, 중립, 부정이고 위 숫자는 그 시간 합계다. 막대가 높을수록 글이 활발했다. "
+            "선은 사이트별 여론 지수(분위기)로, 글 수와 무관하게 가운데 0선 위면 긍정 우세, "
+            "아래면 부정 우세다. 막대 꼭대기의 밝은 선은 앞 시간보다 글이 늘어난 시각이다.")
+    return ('<section class="sec trend"><h2>시간대별 분석 추이</h2>'
+            '<p class="lede">%s</p>'
+            '<figure class="chart"><svg viewBox="0 0 %d %d" role="img" '
+            'aria-label="최근 12시간 사이트별 감성 분포와 여론 지수">%s%s%s%s%s%s%s</svg>'
+            '<figcaption><ul class="legend wide">%s</ul></figcaption></figure>%s</section>' % (
+                lede, w, h, "".join(grid), "".join(bars), "".join(caps), "".join(vals),
+                "".join(lines), "".join(sub), "".join(ticks), legend, _table48(datas)))
+
+
+def _table48(datas) -> str:
+    srcs = [(k, lab, datas[k]) for k, lab in COLS2 if k in datas]
+    b48 = datas["all"].get("buckets48") or []
+    if not b48 or not srcs:
+        return ""
+    head = "".join('<th colspan="5" class="sg">%s</th>' % lab for _, lab, _ in srcs)
+    sub = "<th>글</th><th>긍정</th><th>중립</th><th>부정</th><th>지수</th>" * len(srcs)
+    rows = []
+    for b in reversed(b48):
+        cells = []
+        for _, _, d in srcs:
+            r = (d.get("hourly48") or {}).get(b)
+            if not r or r["posts"] == 0:
+                cells.append('<td class="nodata sg">0</td><td colspan="4" class="nodata">글 없음</td>')
+                continue
+            cells.append('<td class="sg">%d</td><td class="pos">%d</td><td>%d</td>'
+                         '<td class="neg">%d</td><td class="%s">%s</td>' % (
+                             r["posts"], r["pos"], r["neu"], r["neg"],
+                             _sign_class(r["index"]), _num(r["index"], 2, plus=True)))
+        rows.append('<tr><td>%s %s시</td>%s</tr>' % (b[5:10], b[11:13], "".join(cells)))
+    return ('<details class="notes more"><summary>상세보기: 직전 48시간 수치</summary>'
+            '<div class="tblwrap"><table class="t48 tnum"><thead>'
+            '<tr><th rowspan="2">시각</th>%s</tr><tr>%s</tr></thead><tbody>%s</tbody>'
+            '</table></div></details>' % (head, sub, "".join(rows)))
+
+
+# ---------------------------- 시간 × 키워드 (PC 격자 / 모바일 행)
+
+def _section_heatmap(data, buckets) -> str:
+    changes = data.get("keyword_changes") or {"added": [], "removed": []}
+    added = []  # 표에는 키워드 그룹만 둔다 (신규 키워드 행 제외)
+    kws = [(k, v) for k, v in data["keywords"].items()
+           if not k.startswith("__") and v["mentions"] > 0]
+    removed_html = _removed_keywords(changes["removed"])
+    if (not kws and not added) or not buckets:
+        return ('<section class="sec"><h2>시간 × 키워드</h2>'
+                '<p class="empty">집계된 키워드가 없다</p>%s</section>' % removed_html)
+    kws.sort(key=lambda kv: -kv[1]["mentions"])
+    kws = kws[:BUDGET["keywords"]]
+    # 신규 키워드는 표 최상단에 따로 — 그룹 행과 같은 축으로 비교된다
+    rows_src = [("new", a["term"], "신규 %s" % a["at"][5:16], a["series"], a["mentions"])
+                for a in added]
+    rows_src += [("", m["label"], "", m["series"], m["mentions"]) for _, m in kws]
+    keys = [None] * len(added) + [k for k, _ in kws]
+    marks = {(b["keyword"], b["bucket"]): b for b in data.get("burst_marks") or []}
+    peak = max((max(s.values()) if s else 0) for _, _, _, s, _ in rows_src) or 1
+
+    hourly = data["hourly"]
+    nodata = {b for b in buckets if (hourly.get(b) or {}).get("posts", 0) == 0}
+    head = "".join(
+        '<th class="hx tnum%s" title="%s">%s</th>' % (
+            " nodata" if b in nodata else "",
+            "글 없음" if b in nodata else "", _hour_label(b))
+        for b in buckets)
+    rows = []
+    spark_rows = []
+    for (kind, label, tag, series, mentions), key in zip(rows_src, keys):
+        cells = []
+        for b in buckets:
+            n = series.get(b, 0)
+            lvl = 0 if not n else min(4, 1 + int(3 * (n - 1) / max(1, peak - 1)))
+            bm = marks.get((key, b))
+            cells.append('<td class="hc l%d%s%s" title="%s시 %s %s%s">'
+                         "</td>" % (
+                             lvl, " nodata" if b in nodata else "",
+                             " bst bst-%s" % bm["status"] if bm else "",
+                             _hour_label(b), _esc(label),
+                             "글 없음" if b in nodata else "%d회" % n,
+                             " · 키워드 집중「%s」(%s %d명) %s" % (
+                                 "·".join(bm.get("terms") or []), bm["polarity"], bm["authors"],
+                                 BURST_STATUS[bm["status"]]) if bm else ""))
+        tag_html = '<span class="new-tag">%s</span>' % _esc(tag) if tag else ""
+        rows.append('<tr%s><th scope="row" class="hk">%s'
+                    '<span class="aux tnum">%d</span>%s</th>%s</tr>' % (
+                        ' class="kw-new"' if kind else "", _esc(label), mentions,
+                        tag_html, "".join(cells)))
+        vals = [series.get(b, 0) for b in buckets]
+        spark_rows.append(
+            '<li%s><span class="sk">%s%s</span>%s'
+            '<span class="sv tnum">%d</span></li>' % (
+                ' class="kw-new"' if kind else "", _esc(label), tag_html,
+                _sparkline(vals, peak), mentions))
+
+    return ('<section class="sec"><h2>시간 × 키워드</h2>'
+            '<p class="lede">칸 밝기는 언급량이다. 동그라미는 키워드 집중이 시작된 시각이다'
+            ' (●: 3시간 뒤에도 집중 지속, ○: 3시간 안에 잦아듦, 점선: 아직 3시간이 안 지남).%s</p>'
+            '<div class="hm-pc"><table class="hm">'
+            '<thead><tr><th class="hk"></th>%s</tr></thead>'
+            '<tbody>%s</tbody></table></div>'
+            '<ul class="hm-sm">%s</ul>'
+            '<p class="hint hm-sm-cap">왼쪽 %s시 → 오른쪽 %s시</p>%s'
+            "</section>" % (
+                " 맨 위 강조 행은 새로 추가된 키워드다." if added else "",
+                head, "".join(rows), "".join(spark_rows),
+                _hour_label(buckets[0]), _hour_label(buckets[-1]), removed_html))
+
+
+def _removed_keywords(removed: list) -> str:
+    if not removed:
+        return ""
+    rows = "".join('<tr><td>%s</td><td>%s</td><td class="tnum">%s</td></tr>' % (
+        _esc(r["term"]), _esc(r["group"]), _esc(r["at"])) for r in removed)
+    return ('<h3>삭제된 키워드</h3><p class="hint">집계에서 빠졌다. '
+            'keywords.json 의 history 에 기록돼 있다.</p>'
+            '<table class="t48 rm"><thead><tr><th>키워드</th><th>그룹</th>'
+            '<th>삭제 시각</th></tr></thead><tbody>%s</tbody></table>' % rows)
+
+
+def _sparkline(vals, peak) -> str:
+    """모바일에서 24칸 격자를 가로로 압축하지 않고 행 하나로 바꾼다."""
+    if not vals:
+        return ""
+    w, h = 160, 22
+    n = max(1, len(vals) - 1)
+    bw = w / len(vals)
+    bars = []
+    for i, v in enumerate(vals):
+        if not v:
+            continue
+        bh = max(1.5, v / peak * (h - 2))
+        bars.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f"/>'
+                    % (i * bw + bw * 0.1, h - bh, bw * 0.8, bh))
+    return ('<svg class="spark" viewBox="0 0 %d %d" preserveAspectRatio="none" '
+            'aria-hidden="true">%s</svg>' % (w, h, "".join(bars)))
+
+
+# ------------------------------------------------- 키워드 영향도
+
+def _section_keywords(data) -> str:
+    kws = [(k, v) for k, v in data["keywords"].items()
+           if not k.startswith("__") and v["mentions"] > 0]
+    if not kws:
+        return ""
+    kws.sort(key=lambda kv: -abs(kv[1]["impact"] or 0))
+    kws = kws[:BUDGET["keywords"]]
+    lim = max((abs(v["impact"] or 0) for _, v in kws), default=0) or 1
+
+    rows = []
+    cards = []
+    for kid, m in kws:
+        imp = m["impact"]
+        rows.append(
+            "<tr><th scope=\"row\">%s</th>"
+            '<td class="tnum">%d</td><td class="tnum">%s</td>'
+            '<td class="tnum %s">%s</td><td>%s</td>'
+            '<td class="tnum">%s</td><td class="tnum">%s</td>'
+            '<td class="tnum">%s</td><td class="tnum">%s</td>'
+            '<td class="tnum">%d</td></tr>' % (
+                _esc(m["label"]), m["mentions"], _pct(m["share"], 1),
+                _sign_class(m["avg_sentiment"]),
+                _num(m["avg_sentiment"], 2, plus=True),
+                _impact_bar(imp, lim),
+                _hour_label(m["first_seen"] or "") or "-",
+                _hour_label(m["peak_bucket"] or "") or "-",
+                ("%sh" % _num(m["half_life_h"], 1)) if m["half_life_h"]
+                else "관측 중",
+                "%dh" % m["sustained_h"], m["reignitions"]))
+        cards.append(
+            '<li class="kcard"><h3>%s</h3>%s'
+            '<dl class="kd">'
+            "<div><dt>언급</dt><dd class=\"tnum\">%d</dd></div>"
+            '<div><dt>점유율</dt><dd class="tnum">%s</dd></div>'
+            '<div><dt>평균감성</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>영향도</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>최초/피크</dt><dd class="tnum">%s시/%s시</dd></div>'
+            '<div><dt>반감기</dt><dd class="tnum">%s</dd></div>'
+            '<div><dt>지속</dt><dd class="tnum">%dh</dd></div>'
+            '<div><dt>재점화</dt><dd class="tnum">%d</dd></div>'
+            "</dl></li>" % (
+                _esc(m["label"]), _impact_bar(imp, lim), m["mentions"],
+                _pct(m["share"], 1), _sign_class(m["avg_sentiment"]),
+                _num(m["avg_sentiment"], 2, plus=True),
+                _sign_class(imp), _num(imp, 3, plus=True),
+                _hour_label(m["first_seen"] or "") or "-",
+                _hour_label(m["peak_bucket"] or "") or "-",
+                ("%sh" % _num(m["half_life_h"], 1)) if m["half_life_h"]
+                else "관측 중",
+                m["sustained_h"], m["reignitions"]))
+
+    return ('<section class="sec"><h2>키워드 영향도</h2>'
+            '<p class="lede">영향도 = (키워드 포함 글의 가중 감성 − 전체 가중 감성) '
+            '× 점유율 × log1p(반응량). 부호가 방향이다.</p>'
+            '<div class="tw"><table class="kt">'
+            "<thead><tr><th>키워드</th><th>언급</th><th>점유율</th>"
+            "<th>평균감성</th><th>영향도</th><th>최초</th><th>피크</th>"
+            "<th>반감기</th><th>지속</th><th>재점화</th></tr></thead>"
+            "<tbody>%s</tbody></table></div>"
+            '<ul class="kcards">%s</ul></section>' % (
+                "".join(rows), "".join(cards)))
+
+
+BURST_STATUS = {"sustained": "→ 3시간 뒤에도 지속", "ended": "→ 3시간 안에 잦아듦",
+                "pending": "→ 지속 여부 확인 중"}
+
+
+def _kw_rows(d0) -> list:
+    """사이트별 표의 행: 키워드 그룹만, d0(인벤) 언급 수 내림차순."""
+    kws = sorted(((k, v) for k, v in d0["keywords"].items() if not k.startswith("__")),
+                 key=lambda kv: -kv[1]["mentions"])[:BUDGET["keywords"]]
+    return [("", m["label"], k) for k, m in kws]
+
+
+def _kw_series(d, kind, key) -> tuple:
+    m = d["keywords"].get(key)
+    return (m["series"], m["mentions"]) if m else ({}, 0)
+
+
+def _section_split_heatmap(datas, buckets) -> str:
+    """같은 키워드를 한 행에, 사이트를 열로. 막대 높이는 사이트마다 따로 맞춘다."""
+    srcs = [(k, lab, datas[k]) for k, lab in COLS2 if k in datas]
+    rows = _kw_rows(datas.get("inven") or datas["all"])
+    if not rows or not srcs or not buckets:
+        return ""
+    cols = {k: [_kw_series(d, kind, key) for kind, _, key in rows] for k, _, d in srcs}
+    peaks = {k: max([max(s.values(), default=0) for s, _ in v] + [1]) for k, v in cols.items()}
+    body = []
+    for i, (kind, label, _) in enumerate(rows):
+        cells = "".join(
+            '<td><span class="sp">%s<b class="tnum">%d</b></span></td>' % (
+                _sparkline([cols[k][i][0].get(b, 0) for b in buckets], peaks[k]), cols[k][i][1])
+            for k, _, _ in srcs)
+        body.append('<tr%s><th scope="row">%s%s</th>%s</tr>' % (
+            ' class="kw-new"' if kind else "", _esc(label),
+            '<span class="new-tag">신규</span>' if kind else "", cells))
+    return ('<section class="sec"><h2>사이트별 시간 × 키워드</h2>'
+            '<p class="lede">같은 키워드를 한 행에 두고 사이트를 나란히 본다. 막대 높이는 '
+            '사이트마다 따로 맞췄다(사이트마다 글 수가 크게 다르다). 왼쪽 %s시, 오른쪽 %s시.</p>'
+            '<div class="tw2"><table class="split"><thead><tr><th>키워드</th>%s</tr></thead>'
+            '<tbody>%s</tbody></table></div></section>' % (
+                _hour_label(buckets[0]), _hour_label(buckets[-1]),
+                "".join('<th><span class="src src-%s">%s</span></th>' % (k, lab) for k, lab, _ in srcs),
+                "".join(body)))
+
+
+def _section_split_keywords(datas) -> str:
+    srcs = [(k, lab, datas[k]) for k, lab in COLS2 if k in datas]
+    d0 = datas["all"]
+    kws = sorted(((k, v) for k, v in d0["keywords"].items()
+                  if not k.startswith("__") and v["mentions"] > 0),
+                 key=lambda kv: -abs(kv[1]["impact"] or 0))[:BUDGET["keywords"]]
+    if not kws or not srcs:
+        return ""
+    lims = {k: max([abs((d["keywords"].get(kid) or {}).get("impact") or 0) for kid, _ in kws]
+                   + [1e-9]) for k, _, d in srcs}
+    body = []
+    for kid, m in kws:
+        cells = []
+        for k, _, d in srcs:
+            s = d["keywords"].get(kid)
+            if not s or not s["mentions"]:
+                cells.append('<td class="tnum aux sg">0</td><td></td><td></td>')
+                continue
+            cells.append('<td class="tnum sg">%d</td><td class="tnum %s">%s</td><td>%s</td>' % (
+                s["mentions"], _sign_class(s["avg_sentiment"]),
+                _num(s["avg_sentiment"], 2, plus=True), _impact_bar(s["impact"], lims[k])))
+        body.append('<tr><th scope="row">%s</th>%s</tr>' % (_esc(m["label"]), "".join(cells)))
+    return ('<section class="sec"><h2>사이트별 키워드 영향도</h2>'
+            '<p class="lede">같은 키워드의 사이트별 언급, 평균 감성, 영향도다. '
+            '영향도 막대는 사이트마다 따로 맞췄다.</p>'
+            '<div class="tw2"><table class="split kt2"><thead>'
+            '<tr><th rowspan="2">키워드</th>%s</tr><tr>%s</tr></thead>'
+            '<tbody>%s</tbody></table></div></section>' % (
+                "".join('<th colspan="3" class="sg"><span class="src src-%s">%s</span></th>' % (k, lab)
+                        for k, lab, _ in srcs),
+                '<th class="sg">언급</th><th>평균감성</th><th>영향도</th>' * len(srcs),
+                "".join(body)))
+
+
+def _impact_bar(imp, lim) -> str:
+    if imp is None:
+        return '<span class="ib"><span class="ib-track"></span>'                '<span class="ib-v aux">-</span></span>'
+    frac = min(1.0, abs(imp) / lim)
+    side = "neg" if imp < 0 else "pos"
+    return ('<span class="ib" title="영향도 %s">'
+            '<span class="ib-track"><i class="ib-axis"></i>'
+            '<i class="ib-f %s" style="width:%.1f%%"></i></span>'
+            '<span class="ib-v tnum %s">%s</span></span>' % (
+                _num(imp, 3, plus=True), side, frac * 50, side,
+                _num(imp, 3, plus=True)))
+
+
+# --------------------------------------------- 키워드 여론조사 (브라우저에서 집계)
+
+def _section_query(d) -> str:
+    """입력한 키워드가 들어간 글만 골라 여론을 따로 집계한다. 키워드는 보는 사람 브라우저에 저장."""
+    data = json.dumps({"posts": d.get("search_index") or [], "urls": d["_urls"],
+                       "recent": d["range"]["buckets"][-3:], "src": d.get("source")},
+                      ensure_ascii=False, separators=(",", ":")).replace("</", r"<\/")
+    return (
+        '<section class="sec" id="kq"><h2>키워드 여론조사</h2>'
+        '<p class="lede"><b>최근 24시간</b>(%s ~ %s) 글에서 키워드를 추적한다. 제목·본문 앞부분에 '
+        '그 말이 들어간 글만 모아 여론을 따로 집계한다. 쉼표로 묶으면 같은 주제로 합친다'
+        '(예: 탁디, 전재학).</p><p class="hint">넣은 키워드는 <b>이 브라우저에만 저장</b>된다. '
+        '다른 기기·브라우저나 다른 사람에게는 보이지 않는다.</p>'
+        '<form class="kq-f"><input type="search" class="kq-in" maxlength="60" '
+        'placeholder="키워드 (쉼표로 여러 개)" aria-label="여론조사 키워드">'
+        '<button type="submit" class="cp">추가</button></form>'
+        '<div class="kq-out" aria-live="polite"></div>'
+        '<script type="application/json" id="kq-data">%s</script>%s</section>' % (
+            _esc(d["range"]["start"][:13]), _esc(d["range"]["end"][:13]), data, KQ_SCRIPT))
+
+
+KQ_SCRIPT = r"""<script>(function(){
+var D=JSON.parse(document.getElementById('kq-data').textContent),K='loa-kq',
+f=document.querySelector('.kq-f'),inp=f.querySelector('.kq-in'),out=document.querySelector('.kq-out'),
+SL={inven:'인벤',dc:'디시',arca:'아카'};
+function load(){try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return[]}}
+function save(a){try{localStorage.setItem(K,JSON.stringify(a))}catch(e){}}
+var Q=load();
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function n2(v){return (v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(2)}
+function card(q,i){
+ var ts=q.toLowerCase().split(',').map(function(x){return x.trim()}).filter(Boolean);
+ var rows=D.posts.filter(function(p){var t=p[7].toLowerCase();return ts.some(function(x){return t.indexOf(x)>=0})});
+ var c={1:0,0:0,'-1':0},sum=0,sc=0,rc=0,src={};
+ rows.forEach(function(p){if(p[3]!=null)c[p[3]]++;if(p[4]!=null){sum+=p[4];sc++}
+  if(D.recent.indexOf(p[0])>=0)rc++;var s=p[1]||D.src;src[s]=(src[s]||0)+1});
+ var lab=c[1]+c[0]+c[-1],avg=sc?sum/sc:null,cls=avg==null?'flat':avg>0.02?'pos':avg<-0.02?'neg':'flat';
+ function w(k){return lab?(c[k]/lab*100).toFixed(1):0}
+ var hot=rows.slice().sort(function(a,b){return(b[5]*2+b[6])-(a[5]*2+a[6])}).slice(0,5).map(function(p){
+  var s=p[1]||D.src,u=(D.urls[s]||'').replace('{uid}',p[2]),t=p[7].split('\n')[0];
+  return '<li><span class="lb '+(p[3]===1?'pos':p[3]===-1?'neg':'flat')+'">'+(p[3]===1?'긍정':p[3]===-1?'부정':'중립')+'</span> '
+  +'<a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(t)+'</a> <span class="aux tnum">'+(SL[s]||s)+' · 추천 '+p[5]+' · 댓글 '+p[6]+'</span></li>'}).join('');
+ return '<div class="kq-c"><h3>'+esc(q)+' <button type="button" class="cp kq-x" data-i="'+i+'" aria-label="'+esc(q)+' 지우기">삭제</button></h3>'
+ +(rows.length?'<p class="tnum">글 <b>'+rows.length+'</b>건 (최근 3시간 '+rc+') · 평균 감성 <b class="'+cls+'">'+(avg==null?'-':n2(avg))+'</b> · '
+  +Object.keys(src).map(function(s){return (SL[s]||s)+' '+src[s]}).join(', ')+'</p>'
+  +'<div class="kq-bar" role="img" aria-label="긍정 '+c[1]+', 중립 '+c[0]+', 부정 '+c[-1]+'">'
+  +'<i style="width:'+w(1)+'%;background:var(--pos)"></i><i style="width:'+w(0)+'%;background:var(--neu)"></i><i style="width:'+w(-1)+'%;background:var(--neg)"></i></div>'
+  +'<p class="aux tnum">긍정 '+c[1]+' · 중립 '+c[0]+' · 부정 '+c[-1]+'</p><ul class="kq-hot">'+hot+'</ul>'
+  :'<p class="empty">이 구간에 해당 글이 없다</p>')+'</div>'}
+function draw(){out.innerHTML=Q.length?Q.map(card).join(''):'<p class="empty">아직 넣은 키워드가 없다</p>'}
+f.addEventListener('submit',function(e){e.preventDefault();var v=inp.value.trim();
+ if(v&&Q.indexOf(v)<0){Q.unshift(v);save(Q)}inp.value='';draw()});
+out.addEventListener('click',function(e){var b=e.target.closest('.kq-x');if(!b)return;
+ Q.splice(+b.getAttribute('data-i'),1);save(Q);draw()});
+draw()})();</script>"""
+
+
+# --------------------------------------------- 승인 대기 키워드
+
+def _pending_link(data) -> str:
+    p = data["pending"]
+    n_c, n_d = len(p["candidates"]), len(p["discovered"])
+    if not n_c and not n_d:
+        return ""
+    return ('<section class="sec"><h2>승인 대기 키워드</h2>'
+            '<p class="lede">그룹 후보 %d개, 신규 발견 %d개가 승인을 기다린다. '
+            '<a href="keywords.html">키워드 대시보드</a>에서 보고 승인한다.</p></section>'
+            % (n_c, n_d))
+
+
+def render_keywords(data) -> str:
+    """승인 대기 키워드 대시보드 (keywords.html). 그룹 후보와 신규 발견을 전부 나열한다."""
+    p = data["pending"]
+    groups = [(k, v["label"]) for k, v in data["keywords"].items() if not k.startswith("__")]
+    label = dict(groups)
+    opts = "".join('<option value="%s">%s</option>' % (_esc(k), _esc(lbl)) for k, lbl in groups)
+    def acts(term, group=None):
+        sel = "".join('<option value="%s"%s>%s</option>' % (
+            _esc(k), " selected" if k == group else "", _esc(lbl)) for k, lbl in groups)
+        return ('<td class="acts"><select class="grp" aria-label="%s 그룹">%s</select>'
+                '<button type="button" class="cp" data-act="promote">추가</button>'
+                '<button type="button" class="cp" data-act="move">이동</button>'
+                '<button type="button" class="cp del" data-act="reject">삭제</button></td>'
+                % (_esc(term), sel)).replace('class="cp"', 'class="cp" data-term="%s"' % _esc(_arg(term)))
+    by_group = {}
+    for c in p["candidates"]:
+        by_group.setdefault(c["group"], []).append(c["term"])
+    cand = "".join(
+        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><div class="tw">'
+        '<table class="kt"><tbody>%s</tbody></table></div></div>' % (
+            _esc(label.get(g, g)), len(terms), "".join(
+                '<tr><th scope="row">%s</th>%s</tr>' % (_esc(t), acts(t, g)) for t in terms))
+        for g, terms in by_group.items())
+    disc = sorted(p["discovered"], key=lambda d: -(d.get("n") or 0))
+    drows = "".join(
+        '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum %s">%s</td>'
+        '<td class="tnum aux">%s</td>%s</tr>' % (
+            _esc(d.get("term")), d.get("n", 0), _sign_class(d.get("avg_sentiment")),
+            _num(d.get("avg_sentiment"), 2, plus=True), _esc((d.get("first_seen") or "")[:16]),
+            acts(d.get("term") or ""))
+        for d in disc)
+    howto = ('그룹을 고르고 <b>추가</b>(그룹 terms 로 승인), <b>이동</b>(그 그룹 후보로 옮김), '
+             '<b>삭제</b>(거절 목록에 넣어 다시 안 올라옴)를 누르면 명령이 복사된다. '
+             '정적 페이지라 직접 바꾸지 못하니, 프로젝트 폴더 터미널에 붙여넣어 실행한다. '
+             '승인 전에는 지표에 들어가지 않는다.')
+    return "".join([
+        "<!DOCTYPE html>",
+        '<html lang="ko"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>키워드 대시보드</title>",
+        "<style>%s%s.kg{margin:0 0 16px;}.kg h3{margin:0 0 6px;}"
+        ".grp{margin-right:6px;}.acts{white-space:nowrap;}.acts .cp{margin-left:3px;}"
+        ".cp.del:hover,.cp.del:focus-visible{border-color:var(--neg,#d55);}</style>" % (_font_face(), CSS),
+        '</head><body><main class="wrap">',
+        '<p class="aux"><a href="index.html">← 여론 리포트</a></p>',
+        '<h1>키워드 대시보드</h1>',
+        '<p class="lede">학습 루프가 올린 승인 대기 키워드다. 생성 %s. %s</p>' % (
+            _esc(data.get("generated_at") or ""), howto),
+        '<section class="sec"><h2>그룹 후보 내 키워드 <span class="aux tnum">%d개</span></h2>'
+        '<p class="lede">기존 그룹에 넣자고 올라온 표현이다. 그룹별로 묶었다.</p>%s'
+        '<p class="hint cp-out" aria-live="polite"></p></section>' % (
+            len(p["candidates"]), cand or '<p class="empty">없음</p>'),
+        '<section class="sec"><h2>신규 발견 키워드 <span class="aux tnum">%d개</span></h2>'
+        '<p class="lede">어느 그룹에도 없는 새 주제어다. 많이 나온 순. 그룹을 고르고 추가한다.</p>'
+        '<div class="tw"><table class="kt"><thead><tr><th>키워드</th><th>횟수</th><th>평균감성</th>'
+        '<th>처음 발견</th><th>그룹 · 작업</th></tr></thead><tbody>%s</tbody></table></div>'
+        '<p class="hint cp-out" aria-live="polite"></p></section>' % (
+            len(disc), drows or '<tr><td colspan="5" class="empty">없음</td></tr>'),
+        "</main>", _copy_script(), "</body></html>"])
+
+
+PROMOTE_CMD = "python loa_opinion.py promote-keyword"
+KW_CMDS = {"promote": PROMOTE_CMD + " %s --group %s",
+           "move": "python loa_opinion.py move-keyword %s --group %s",
+           "reject": "python loa_opinion.py reject-topic %s"}
+
+
+def _arg(term: str) -> str:
+    """셸 인자 하나로 — 공백이 있으면 따옴표."""
+    return '"%s"' % term.replace('"', '') if (" " in term or not term) else term
+
+
+def _copy_script() -> str:
+    """승인 명령 복사. file:// 에서 clipboard API 가 막히면 execCommand 로, 그것도
+    실패하면 명령을 화면에 띄워 직접 복사하게 한다."""
+    return (
+        "<script>document.addEventListener('click',function(e){"
+        "var b=e.target.closest&&e.target.closest('.cp');if(!b)return;"
+        "var c=b.getAttribute('data-cmd');"
+        "if(!c){var s=b.parentNode.querySelector('.grp'),t=b.getAttribute('data-term'),"
+        "f=" + json.dumps(KW_CMDS) + "[b.getAttribute('data-act')||'promote'];"
+        "c=f.replace('%s',t).replace('%s',s?s.value:'');}"
+        "var o=b.closest('section').querySelector('.cp-out');"
+        "function done(ok){o.textContent=(ok?'복사됨: ':'복사 실패. 직접 복사: ')+c;}"
+        "if(navigator.clipboard&&window.isSecureContext){"
+        "navigator.clipboard.writeText(c).then(function(){done(true)},function(){done(false)});"
+        "}else{var t=document.createElement('textarea');t.value=c;"
+        "document.body.appendChild(t);t.select();var ok=false;"
+        "try{ok=document.execCommand('copy')}catch(x){}t.remove();done(ok);}"
+        "});</script>")
+
+
+def _cloud_class(v) -> str:
+    """클라우드는 단어마다 색이 붙으므로 ±0.10 이상만 색을 준다."""
+    if v is None or abs(v) < 0.10:
+        return "flat"
+    return "pos" if v > 0 else "neg"
+
+
+def _sum_news(data) -> str:
+    """헤드라인과 근거, 가장 많이 쓰인 키워드의 대표 글."""
+    sm = data.get("summary") or {}
+    refs = sm.get("refs") or []
+    ev = lambda ps: "".join(
+        '<a class="ev" href="%s" target="_blank" rel="noopener" title="%s (추천 %d, 댓글 %d)">'
+        '%s</a>' % (_esc(_post_url(p, data)), _esc(p["title"]), p["recommends"],
+                    p["comments"], _esc(p["title"])) for p in ps)
+    reasons = "".join(
+        "<li>%s%s</li>" % (_esc(r), '<span class="evs">근거 %s</span>' % ev(refs[i])
+                           if i < len(refs) and refs[i] else "")
+        for i, r in enumerate(sm.get("reasons") or []))
+    src = ("Haiku가 집계 수치로 작성" if sm.get("engine") == "llm"
+           else "LLM 요약 실패. 규칙 기반 문장으로 대체")
+    if sm.get("slot"):
+        src += ". 헤드라인은 3시간마다 새로 쓴다 (이번: %s 칸)" % sm["slot"]
+    lead = ""
+    top = ((data.get("top_terms") or [{}])[0]).get("lead")
+    if top:
+        link = lambda tag, p: (
+            '<li><span class="tag">%s</span><a href="%s" target="_blank" rel="noopener">%s</a>'
+            '<span class="aux tnum">추천 %d, 댓글 %d</span></li>' % (
+                tag, _esc(_post_url(p, data)), _esc(p["title"]), p["recommends"], p["comments"]))
+        same = top["top_rec"]["uid"] == top["top_cmt"]["uid"]
+        lead = ('<div class="lead"><h3>%s 가장 많이 쓰인 키워드 「%s」 %d건의 대표 글</h3>'
+                '<ul>%s%s</ul></div>' % (
+                    top["window"], _esc(top["term"]), top["count"],
+                    link("추천, 댓글 최다" if same else "추천 최다", top["top_rec"]),
+                    "" if same else link("댓글 최다", top["top_cmt"])))
+    return ('<div class="sum-news"><p class="headline">%s</p>'
+            '<ul class="reasons">%s</ul>%s<p class="hint">%s</p></div>' % (
+                _esc(sm.get("headline") or "요약 없음"), reasons, lead, src))
+
+
+def _sum_grade(data) -> str:
+    """5단계 여론 방향과 근거 수치 (최근 3시간)."""
+    from analyze import GRADES
+    cur = data["current"]
+    scale = "".join('<li class="g%d%s">%s</li>' % (
+        i, " on" if label == cur["grade"] else "", label)
+        for i, (_, label) in enumerate(GRADES))
+    decided = cur["decided"]
+    pct = (lambda n: _pct(n / decided, 0)) if decided else (lambda n: "-")
+    return ('<div class="sum-grade">'
+            '<p class="grade %s">%s</p><ol class="gscale">%s</ol>'
+            '<dl class="evid">'
+            '<div><dt>여론 지수</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>직전 %d시간 대비</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>부정 / 긍정</dt><dd class="tnum">'
+            '<span class="neg">%s</span> / <span class="pos">%s</span></dd></div>'
+            '<div><dt>판정 글</dt><dd class="tnum">%d건</dd></div></dl></div>' % (
+                _sign_class(cur["index"]), cur["grade"] or "판정 불가", scale,
+                _sign_class(cur["index"]), _num(cur["index"], 2, plus=True),
+                cur["hours"], _sign_class(cur["delta"]), _num(cur["delta"], 2, plus=True),
+                pct(cur["neg"]), pct(cur["pos"]), decided))
+
+
+def _sum_cloud(data) -> str:
+    terms = data.get("top_terms") or []
+    if not terms:
+        return '<p class="empty">반복 표현이 아직 없다</p>'
+    hi, lo = terms[0]["count"], min(t["count"] for t in terms)
+    ordered = []
+    for i, t in enumerate(sorted(terms, key=lambda t: -t["count"])):
+        # 큰 단어가 가운데로 모이게 좌우 번갈아 쌓는다
+        ordered.insert(0, t) if i % 2 else ordered.append(t)
+    idx = {id(t): i for i, t in enumerate(terms)}   # 모달 자료(_kw_modal)의 순번
+    return '<p class="cloud">%s</p>' % "".join(
+        '<span class="%s" style="font-size:%.1fpx" title="%d건, 감성 %s. 눌러서 글 목록 보기" '
+        'role="button" tabindex="0" data-k="%s|%d">%s</span>' % (
+            _cloud_class(t["avg_sentiment"]),
+            12 + 16 * (t["count"] - lo) / max(1, hi - lo), t["count"],
+            _num(t["avg_sentiment"], 2, plus=True), data["source"], idx[id(t)],
+            _esc(t["term"]))
+        for t in ordered)
+
+
+def _kw_modal(datas) -> str:
+    """워드클라우드 키워드를 누르면 여는 글 목록 모달. 글은 소스:글번호로 한 번만 싣는다."""
+    posts, lists = {}, {}
+    for key, d in datas.items():
+        for i, t in enumerate(d.get("top_terms") or []):
+            ids = []
+            for p in t.get("posts") or []:
+                pk = "%s:%s" % (p.get("source") or d["source"], p["uid"])
+                posts.setdefault(pk, [p["title"] or "(제목 없음)", p["recommends"],
+                                      p["comments"], _post_url(p, d),
+                                      (p["posted_at"] or "")[5:16], p["label"] or ""])
+                ids.append(pk)
+            lists["%s|%d" % (key, i)] = {"t": t["term"], "n": t["count"], "p": ids}
+    if not lists:
+        return ""
+    blob = json.dumps({"posts": posts, "lists": lists}, ensure_ascii=False).replace("</", r"<\/")
+    return (
+        '<dialog id="kwdlg" aria-labelledby="kwdlg-h"><div class="kwd-head">'
+        '<h3 id="kwdlg-h"></h3><form method="dialog"><button class="kwd-x" aria-label="닫기">닫기</button>'
+        '</form></div><p class="aux kwd-sub"></p><ol class="kwd-list"></ol></dialog>'
+        '<script type="application/json" id="kwdata">' + blob + '</script>'
+        "<script>(function(){"
+        "var D=JSON.parse(document.getElementById('kwdata').textContent),"
+        "g=document.getElementById('kwdlg');"
+        "function open(k){var L=D.lists[k];if(!L)return;"
+        "g.querySelector('h3').textContent='「'+L.t+'」 글 목록';"
+        "g.querySelector('.kwd-sub').textContent='구간 '+L.n+'건 중 추천, 댓글 순 '+L.p.length+'건. 제목을 누르면 원문이 새 탭에서 열린다.';"
+        "var ol=g.querySelector('ol');ol.textContent='';"
+        "L.p.forEach(function(pk){var p=D.posts[pk],li=document.createElement('li'),"
+        "a=document.createElement('a'),m=document.createElement('span');"
+        "a.href=p[3];a.target='_blank';a.rel='noopener';a.textContent=p[0];"
+        "m.className='aux tnum';m.textContent=({arca:'아카',dc:'디시'}[pk.split(':')[0]]||'인벤')+', '+p[4]+', 추천 '+p[1]+', 댓글 '+p[2]+(p[5]?', '+p[5]:'');"
+        "li.appendChild(a);li.appendChild(m);ol.appendChild(li);});"
+        "g.showModal();}"
+        "document.addEventListener('click',function(e){var t=e.target.closest('.cloud [data-k]');"
+        "if(t)open(t.dataset.k);else if(e.target===g)g.close();});"
+        "document.addEventListener('keydown',function(e){var t=e.target.closest&&e.target.closest('.cloud [data-k]');"
+        "if(t&&(e.key==='Enter'||e.key===' ')){e.preventDefault();open(t.dataset.k);}});"
+        "})();</script>")
+
+
+# ------------------------------------- 상위 작성자, 동조 버스트
+
+def _section_actors(data) -> str:
+    c = data["coordination"]
+    mask = data.get("mask_authors", False)
+    authors = (c.get("top_authors") or [])[:BUDGET["authors"]]
+    if not authors:
+        return ""
+
+    rows = "".join(
+        '<tr><th scope="row">%s</th><td class="akw-c">%s</td>'
+        '<td class="tnum">%d</td><td class="tnum %s">%s</td>'
+        '<td class="tnum">%s</td><td class="tnum">%d</td></tr>' % (
+            _esc(_mask(a["author"], mask)),
+            _esc(", ".join(a["top_keywords"]) or "-"), a["posts"],
+            _sign_class(a["avg_sentiment"]),
+            _num(a["avg_sentiment"], 2, plus=True),
+            a["level"] if a["level"] is not None else "-", a["reaction"])
+        for a in authors)
+
+    rep = (c.get("repeaters") or [])[:BUDGET["repeaters"]]
+    rep_html = ""
+    if rep:
+        rep_html = ('<h3>1인 반복 작성</h3><ul class="rep">%s</ul>' % "".join(
+            '<li><span class="hh tnum">%s시</span>'
+            '<span class="term">%s</span>'
+            '<span class="tnum">%d건</span>'
+            '<span class="aux">%s 일관성 %s</span></li>' % (
+                _hour_label(r["bucket"]), _esc(_mask(r["author"], mask)),
+                r["posts"], _esc(r["dominant_label"] or "-"),
+                _pct(r["consistency"], 0))
+            for r in rep))
+
+    bursts = (c.get("bursts") or [])[:BUDGET["bursts"]]
+    burst_html = ""
+    if bursts:
+        burst_html = ('<h3>키워드 집중</h3>'
+                      '<p class="hint">같은 키워드가 30분 안에 서로 다른 작성자 '
+                      '여럿에게서 같은 극성으로 나온 구간</p>'
+                      '<ul class="rep">%s</ul>' % "".join(
+                          '<li><span class="term">%s</span>'
+                          '<span class="tnum %s">%s</span>'
+                          '<span class="tnum">작성자 %d, 글 %d</span>'
+                          '<span class="aux tnum">%s</span></li>' % (
+                              _esc("%s「%s」" % (b["label_text"], "·".join(b.get("terms") or []))),
+                              "pos" if b["polarity"] == "긍정" else "neg",
+                              _esc(b["polarity"]), b["authors"], b["posts"],
+                              _esc(b["start"][11:]))
+                          for b in bursts))
+
+    pushed = c.get("pushed_keywords") or []
+    pushed_html = ""
+    if pushed:
+        pushed_html = ('<h3>소수가 미는 키워드</h3><ul class="chips">%s</ul>'
+                       % "".join(
+                           '<li><span class="term">%s</span>'
+                           '<span class="tnum">HHI %s, 언급 %d</span></li>'
+                           % (_esc(lab), _num(h, 3), n)
+                           for _, lab, h, n in pushed))
+
+    cards = "".join(
+        '<li class="acard"><h3>%s</h3>'
+        '<dl class="kd">'
+        '<div><dt>글</dt><dd class="tnum">%d</dd></div>'
+        '<div><dt>평균감성</dt><dd class="tnum %s">%s</dd></div>'
+        '<div><dt>레벨</dt><dd class="tnum">%s</dd></div>'
+        '<div><dt>반응</dt><dd class="tnum">%d</dd></div>'
+        '</dl><p class="akw">%s</p></li>' % (
+            _esc(_mask(a["author"], mask)), a["posts"],
+            _sign_class(a["avg_sentiment"]),
+            _num(a["avg_sentiment"], 2, plus=True),
+            a["level"] if a["level"] is not None else "-",
+            a["reaction"], _esc(", ".join(a["top_keywords"]) or "주요 키워드 없음"))
+        for a in authors)
+
+    return ('<section class="sec"><h2>작성자</h2>'
+            '<div class="tw"><table class="at">'
+            "<thead><tr><th>작성자</th><th>주요 키워드</th><th>글</th>"
+            "<th>평균감성</th><th>레벨</th><th>반응</th></tr></thead>"
+            "<tbody>%s</tbody></table></div>"
+            '<ul class="acards">%s</ul>%s%s%s</section>' % (
+                rows, cards, rep_html, burst_html, pushed_html))
+
+
+# ------------------------------------------------------- 대표 글
+
+def _section_posts(data) -> str:
+    posts = data["top_posts"]
+    if not posts:
+        return ""
+    posts = sorted(posts, key=lambda p: -(p["recommends"] * 2 + p["comments"]))
+    posts = posts[:BUDGET["posts"]]
+    mask = data.get("mask_authors", False)
+    items = "".join(
+        '<li><a href="%s" target="_blank" rel="noopener">%s</a>'
+        '<span class="pm"><span class="hh tnum">%s시</span>'
+        '<span class="term">%s</span>'
+        '<span class="tnum">추천 %d, 댓글 %d</span>'
+        '<span class="tnum %s">%s %s</span>%s</span></li>' % (
+            _esc(_post_url(p, data)), _esc(p["title"]), _hour_label(p["bucket"]),
+            _esc(_mask(p["author"], mask)), p["recommends"], p["comments"],
+            _sign_class(p["score"]), _esc(p["label"] or "미판정"),
+            _num(p["score"], 2, plus=True),
+            ('<span class="est" title="추정 시각">추정</span>'
+             if p["time_source"] == "interpolated" else ""))
+        for p in posts)
+    return ('<section class="sec"><h2>대표 글</h2>'
+            '<p class="lede">시간대별 반응 상위. 추천 2 + 댓글 1 가중.</p>'
+            '<ol class="posts">%s</ol></section>' % items)
+
+
+# --------------------------------------------------------- 각주
+
+def _footnotes(datas, cfg) -> str:
+    data = datas["all"]
+    q = data["quality"]
+    ts = q["time_sources"]
+    a = cfg["analyze"]
+    run_bits = []
+    for key, lab in COLS2:
+        lr = (datas.get(key) or {}).get("last_run")
+        if not lr:
+            run_bits.append("%s: 실행 기록 없음" % lab)
+            continue
+        run_bits.append("%s 직전 실행 #%s %s, 상태 %s" % (
+            lab, lr.get("run_id"), lr.get("started_at"), lr.get("status")))
+        if lr.get("error_summary"):
+            run_bits.append("%s 오류 내역: %s" % (lab, lr["error_summary"]))
+        if lr.get("degraded_reason"):
+            run_bits.append("%s 기능 강등: %s" % (lab, lr["degraded_reason"]))
+    return (
+        '<details class="notes"><summary>지표 정의, 방법론, 한계</summary>'
+        '<div class="nb">'
+        "<h3>지표 정의</h3><dl>"
+        "<div><dt>여론 지수</dt><dd>가중 감성 평균. 가중치는 "
+        "<code>1 + log1p(댓글수) + log1p(추천수)</code>. 반응이 큰 글이 "
+        "여론을 더 반영한다. 범위 −1~+1.</dd></div>"
+        "<div><dt>동조도</dt><dd>댓글의 <code>(추천−비추천)/(추천+비추천)</code> "
+        "평균. 커뮤니티 합의 강도.</dd></div>"
+        "<div><dt>볼륨 z-score</dt><dd>해당 시간 글 수를 직전 %d일 동시간대와 "
+        "비교. 임계 %s.</dd></div>"
+        "<div><dt>영향도</dt><dd>(키워드 포함 글의 가중 감성 − 전체 가중 감성) "
+        "× 점유율 × log1p(반응량).</dd></div>"
+        "<div><dt>반감기</dt><dd>피크 이후 시간별 언급 수에 지수감쇠 회귀를 "
+        "적용한 <code>ln2/λ</code>. 자료가 3시간 미만이면 '관측 중'.</dd></div>"
+        "<div><dt>지속</dt><dd>피크의 %d%% 이상을 유지한 연속 시간 수.</dd></div>"
+        "<div><dt>재점화</dt><dd>피크의 50%% 아래로 떨어진 뒤 다시 50%% 이상으로 "
+        "돌아온 횟수.</dd></div>"
+        "<div><dt>HHI</dt><dd>허핀달 지수 <code>Σ(점유율²)</code>. 0~1, "
+        "높으면 소수 집중.</dd></div>"
+        "<div><dt>Gini</dt><dd>작성자별 글 수 분포의 불균등도.</dd></div>"
+        "<div><dt>CR5</dt><dd>상위 5명이 쓴 글의 비중.</dd></div>"
+        "<div><dt>주도 지수</dt><dd>집중도, 반복, 신규, 버스트를 0~1로 정규화해 "
+        "가중합(각 w 표시)한 뒤 100을 곱한 값. 35 이상 주의, 60 이상 높음.</dd></div>"
+        "</dl>"
+        "<h3>자료 출처와 한계</h3><ul>"
+        "<li>시각 출처: %s. <b>interpolated</b> 는 목록에 시각이 없는 과거 글을 "
+        "페이지당 2건 상세 조회를 앵커로 글번호 선형보간해 추정한 값이다 "
+        "(오차 ±2분 수준). 실측과 섞어 쓰지 않도록 비율을 헤더에 띄운다.</li>"
+        "<li>본문과 댓글은 댓글 많은 인기글에만 수집한다. 따라서 본문, 댓글 기반 "
+        "지표는 전수가 아니다.</li>"
+        "<li>작성자 식별은 닉네임뿐이다. 고유 ID가 없어 닉네임 변경을 "
+        "추적할 수 없다.</li>"
+        "<li><b>주도 지수는 통계적 신호이며 실제 조작을 증명하지 않는다.</b> "
+        "소수가 많이 쓰는 것과 조직적으로 미는 것은 이 자료로 구분되지 않는다.</li>"
+        "<li>감성 판정은 로아 은어 사전과 규칙이 기본이고, 애매한 건만 "
+        "Haiku 가 재판정한다. 사전 전용 모드에서는 반어법 오판정이 늘어난다.</li>"
+        "<li>승인 대기 키워드는 집계에 들어가지 않는다. 사람이 승인해야 "
+        "지표에 반영된다.</li>"
+        "</ul>"
+        "<h3>실행 기록</h3><ul>%s"
+        "<li>누적 LLM 비용 $%s</li></ul>"
+        "</div></details>" % (
+            a["volume_baseline_days"], _num(a["volume_z_threshold"], 1),
+            int(a["persistence_sustain_ratio"] * 100),
+            _esc(", ".join("%s=%d" % kv for kv in sorted(ts.items())) or "-"),
+            "".join("<li>%s</li>" % _esc(b) for b in run_bits) or
+            "<li>기록 없음</li>",
+            _num(data.get("llm_cost_total"), 4)))
+
+
+# ------------------------------------------------- 하나의 연출 동작
+
+def _script() -> str:
+    """추이판 띠가 이미 보이는 기본 상태에서 한 번 올라온다. 그 외 연출은 없다."""
+    return (
+        "<script>"
+        "(function(){"
+        "if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;"
+        "var b=document.querySelectorAll('.trend .bd');"
+        "if(!b.length)return;"
+        "for(var i=0;i<b.length;i++){b[i].style.transform='scaleY(0)';}"
+        "requestAnimationFrame(function(){"
+        "for(var i=0;i<b.length;i++){"
+        "b[i].style.transition='transform 620ms cubic-bezier(.16,1,.3,1) '"
+        "+(Math.min(i*6,260))+'ms';"
+        "b[i].style.transform='';}"
+        "});"
+        "})();"
+        "</script>")
+
+
+CSS = """
+:root{
+  --navy:#0b1d3a; --navy-d:#061225; --navy-l:#13294d;
+  --ink:#eaf1fb; --ink-2:#9db2ce; --ink-3:#7b92b0;
+  --pos:#2e7be8; --pos-t:#8fbcff; --neg:#e8443c; --neg-t:#ff8f87;
+  --neu:#5d7a9c; --gain:#ffd24a; --alert:#ff9d2e; --dc:#b98cff;
+  --pos-m:#3f6ea8; --neg-m:#b4544e; --neu-m:#49617d;
+  --seam:rgba(157,178,206,.22); --seam-s:rgba(157,178,206,.42);
+  --band-seam:rgba(157,178,206,.34);
+  --bg:var(--navy-d); --fg:var(--ink); --fg2:var(--ink-2); --fg3:var(--ink-3);
+  --panel:#0a1a33; --field:var(--navy);
+  --sans:"Pretendard","Malgun Gothic","Apple SD Gothic Neo",
+         "Noto Sans KR",system-ui,sans-serif;
+  --tally:"Tally","Archivo Narrow",var(--sans);
+}
+:root{--neu-t:#a8bdd6;}
+:root:not([data-theme="light"]){color-scheme:dark;}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    color-scheme:light;
+    --bg:#eef2f9; --fg:#0b1d3a; --fg2:#3d5878; --fg3:#536d8c;
+    --alert:#8a4b00; --gain:#a67c00; --dc:#6a3fc2;
+    --pos-m:#8fa9c9; --neg-m:#d9a19d; --neu-m:#b3c1d4;
+    --panel:#ffffff; --seam:rgba(11,29,58,.14); --seam-s:rgba(11,29,58,.28);
+    --band-seam:rgba(157,178,206,.42);
+    --pos-t:#1b5fc4; --neg-t:#b8291f; --neu-t:#476b91;
+  }
+}
+:root[data-theme="dark"]{color-scheme:dark;}
+
+*{box-sizing:border-box;}
+html{-webkit-text-size-adjust:100%;}
+body{
+  margin:0;background:var(--bg);color:var(--fg);
+  font-family:var(--sans);font-size:14px;line-height:1.5;
+  font-feature-settings:"tnum" 0;
+}
+.tnum,.hx,.xt,.yt{
+  font-family:var(--tally);
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum" 1;
+  letter-spacing:.01em;
+}
+::selection{background:var(--pos);color:#fff;}
+:focus-visible{outline:2px solid var(--alert);outline-offset:2px;border-radius:1px;}
+a{color:var(--fg);text-decoration-color:var(--seam-s);
+  text-underline-offset:3px;text-decoration-thickness:1px;}
+a:hover{text-decoration-color:var(--alert);}
+code{font-family:var(--tally);font-size:.92em;background:var(--seam);
+  padding:.1em .32em;border-radius:2px;}
+h1,h2,h3{margin:0;font-weight:700;letter-spacing:-.01em;text-wrap:balance;}
+h1{font-size:19px;}
+h2{font-size:15px;}
+h3{font-size:12.5px;color:var(--fg2);letter-spacing:.02em;}
+dl,dd,dt,ul,ol,li,p,figure{margin:0;padding:0;}
+ul,ol{list-style:none;}
+
+.wrap{max-width:1180px;margin:0 auto;padding:0 16px;}
+.aux{color:var(--fg3);font-size:11.5px;}
+.hint{color:var(--fg3);font-size:11.5px;margin-top:6px;}
+.lede{color:var(--fg2);font-size:12.5px;margin:4px 0 14px;max-width:72ch;}
+.empty,.calm{color:var(--fg2);font-size:12.5px;}
+
+/* ---- 남색 필드 헤더: 월드의 지배색이 셸을 덮는다 ---- */
+.field{background:var(--field);color:var(--ink);
+  border-bottom:1px solid var(--seam-s);}
+.head{display:flex;flex-wrap:wrap;gap:20px 32px;
+  align-items:flex-end;justify-content:space-between;padding:18px 16px 16px;}
+.head-id h1{color:var(--ink);}
+.period{font-size:12.5px;color:var(--ink-2);margin-top:3px;}
+.meta{font-size:11.5px;color:var(--ink-3);margin-top:2px;}
+.badge{display:inline-block;margin-top:9px;font-size:11px;
+  padding:2px 8px;border:1px solid var(--seam-s);border-radius:2px;
+  color:var(--ink-2);}
+.badge.degraded{border-color:var(--alert);color:var(--alert);}
+.badge-note{font-size:11px;color:var(--alert);margin-top:4px;}
+.quality{display:grid;grid-template-columns:repeat(4,minmax(86px,1fr));
+  gap:1px;background:var(--seam);border:1px solid var(--seam);}
+.quality .q{background:var(--field);padding:7px 10px;}
+.quality dt{font-size:10.5px;color:var(--ink-3);letter-spacing:.02em;}
+.quality dd{font-size:17px;color:var(--ink);line-height:1.15;margin-top:1px;}
+.qh{display:none;}
+
+/* ---- 동등 3블록: 카드가 아니라 헤어라인 심으로 나뉜 필드 ---- */
+.band{background:var(--field);color:var(--fg);
+  padding:18px 0 20px;border-bottom:1px solid var(--band-seam);}
+.row{padding:4px 0 16px;}
+.row>h2{margin:0 0 10px;}
+.band .row>h2{color:var(--ink);}
+.band .row>.hint,.band .wrap>.hint{color:var(--ink-2);}
+.cols{display:grid;gap:1px;background:var(--band-seam);border:1px solid var(--band-seam);}
+.cols.c4{grid-template-columns:repeat(3,minmax(0,1fr));}
+.cols.c4>.cell:first-child{grid-column:1/-1;}  /* 전체는 위 한 줄, 사이트는 아래 3열 */
+.cols.c3{grid-template-columns:repeat(3,minmax(0,1fr));}
+.cols.c2{grid-template-columns:repeat(2,minmax(0,1fr));}
+.cell{background:var(--panel);padding:14px 16px 16px;min-width:0;}
+.cell .blk,.cell .sec{padding:0;background:none;border:0;}
+.row>.hint{margin-top:8px;}
+.row.sub{border-top:0;padding-top:0;}
+.row.sub .cols{background:var(--seam);border-color:var(--seam);}
+.src{font-size:11.5px;font-weight:700;color:var(--fg3);margin:0 0 10px;
+  display:flex;align-items:center;gap:6px;}
+.src::before{content:"";width:8px;height:8px;background:var(--fg3);}
+.src-all::before{background:var(--fg);}
+.src-inven::before{background:var(--pos);}
+.src-arca::before{background:var(--alert);}
+.src-dc::before{background:var(--dc);}
+/* 사이트별 반쪽 칸: 넓은 표 대신 카드와 스파크라인 행 */
+.sub .hm-pc,.sub .tw{display:none;}
+.sub .hm-sm,.sub .hm-sm-cap{display:block;}
+.sub .hm-sm li{display:flex;align-items:center;gap:9px;padding:5px 0;
+  border-bottom:1px solid var(--seam);}
+.sub .sk{font-size:12px;font-weight:600;min-width:84px;flex:none;}
+.sub .sv{font-size:12px;color:var(--fg2);min-width:28px;text-align:right;}
+.sub .kcards,.sub .acards{display:grid;gap:1px;background:var(--seam);
+  border:1px solid var(--seam);padding:0;list-style:none;}
+.sub .kcard,.sub .acard{background:var(--panel);padding:10px 12px;}
+.sub .kcard h3,.sub .acard h3{font-size:13px;color:var(--fg);margin:0 0 7px;}
+.sub .kcard .ib{min-width:0;width:100%;margin-bottom:8px;}
+.sub .kcard .ib-track{flex:1 1 auto;width:auto;min-width:0;}
+.sub .kd{display:grid;grid-template-columns:repeat(4,1fr);gap:5px 12px;}
+.sub .kd dt{font-size:10.5px;color:var(--fg3);}
+.sub .kd dd{font-size:13px;}
+.sub .akw{font-size:11.5px;color:var(--fg2);margin-top:7px;}
+.sec:first-of-type{border-top:0;}
+.headline{font-size:19px;font-weight:700;line-height:1.35;margin:0 0 10px;text-wrap:balance;}
+.reasons{list-style:none;padding:0;margin:0;font-size:12.5px;color:var(--fg2);}
+.reasons li{padding:3px 0 3px 12px;position:relative;}
+.reasons .evs{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;margin-top:1px;
+  font-size:11px;color:var(--fg3);}
+.reasons .ev{color:var(--fg3);text-decoration:underline;text-underline-offset:2px;
+  max-width:26em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.reasons .ev:hover{color:var(--fg);}
+.reasons li::before{content:"";position:absolute;left:0;top:.8em;width:6px;height:1px;
+  background:var(--fg3);}
+.grade{font-size:26px;font-weight:700;margin:0;}
+.gscale{display:grid;grid-template-columns:repeat(5,1fr);gap:2px;list-style:none;
+  padding:0;margin:8px 0 12px;}
+.gscale li{font-size:10.5px;text-align:center;padding:5px 1px;color:var(--fg3);
+  background:var(--field);}
+.gscale li.on{color:#fff;font-weight:700;}
+.gscale .g0.on{background:var(--neg);} .gscale .g1.on{background:var(--neg-m);}
+.gscale .g2.on{background:var(--neu);} .gscale .g3.on{background:var(--pos-m);}
+.gscale .g4.on{background:var(--pos);}
+.evid{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin:0;}
+.evid dt{font-size:11px;color:var(--fg3);} .evid dd{margin:2px 0 0;font-size:14px;font-weight:600;}
+.cloud{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;
+  gap:2px 10px;line-height:1.15;margin:0;min-height:120px;}
+.cloud span{font-weight:700;white-space:nowrap;cursor:pointer;border-radius:4px;}
+.cloud span:hover,.cloud span:focus-visible{text-decoration:underline;outline:2px solid currentColor;outline-offset:2px;}
+#kwdlg{width:min(680px,94vw);max-height:84vh;padding:18px 20px;border:1px solid var(--seam-s);border-radius:10px;background:var(--panel);color:var(--fg);}
+#kwdlg::backdrop{background:rgba(0,0,0,.45);}
+.kwd-head{display:flex;justify-content:space-between;align-items:center;gap:12px;}
+.kwd-head h3{margin:0;font-size:17px;}
+.kwd-x{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid currentColor;background:none;color:inherit;cursor:pointer;}
+.kwd-sub{margin:6px 0 10px;font-size:12px;}
+.kwd-list{margin:0;padding-left:22px;}
+.kwd-list li{padding:6px 0;border-top:1px solid var(--seam);}
+.kwd-list a{display:block;font-weight:600;color:inherit;}
+.kwd-list span{font-size:12px;}
+/* 분석 추이 수치 */
+.bv{font-size:11px;text-anchor:middle;fill:var(--fg);paint-order:stroke;
+  stroke:var(--panel);stroke-width:3px;}
+.bt{font-size:10.5px;text-anchor:middle;fill:var(--fg2);}
+.more{margin-top:10px;}
+.tblwrap{max-height:420px;overflow:auto;}
+.t48{width:100%;border-collapse:collapse;font-size:12px;}
+.t48 th,.t48 td{padding:4px 8px;border-bottom:1px solid var(--seam);text-align:right;}
+.t48 th{color:var(--fg3);font-weight:600;position:sticky;top:0;background:var(--bg);}
+.t48 th:first-child,.t48 td:first-child{text-align:left;}
+.t48 .nodata td{color:var(--fg3);}
+.rm{max-width:520px;}
+/* 신규 키워드 행 */
+.hm tr.kw-new th.hk{box-shadow:inset 3px 0 0 var(--alert);padding-left:8px;}
+.new-tag{display:block;font-size:10px;font-weight:600;color:var(--alert);}
+.hm-sm li.kw-new .sk{color:var(--alert);}
+/* 승인 명령 복사 */
+.cp{font:inherit;font-size:11px;padding:1px 8px;border:1px solid var(--seam-s);
+  background:var(--panel);color:var(--fg);cursor:pointer;border-radius:3px;}
+.cp:hover,.cp:focus-visible{border-color:var(--fg2);}
+.grp{font:inherit;font-size:11px;max-width:9em;}
+.cp-out{word-break:break-all;}
+.sub-h { margin: 1.2em 0 .4em; font-size: .95em; }
+/* 기타 묶음 */
+.etc{border-top:1px solid var(--seam);margin-top:18px;}
+.etc>summary{cursor:pointer;padding:16px 0 6px;font-size:15px;font-weight:700;}
+.etc>summary:hover{color:var(--fg2);}
+.blk{background:var(--panel);padding:14px 16px 16px;min-width:0;}
+.blk h2{padding-bottom:9px;margin-bottom:11px;
+  border-bottom:1px solid var(--seam);}
+.blk h3{margin:14px 0 7px;}
+
+.zlist li,.rep li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;
+  padding:5px 0;border-bottom:1px solid var(--seam);}
+.zlist li:last-child,.rep li:last-child{border-bottom:0;}
+.hh{color:var(--fg2);font-size:12px;min-width:30px;}
+.z{font-size:15px;}
+.z.hot{color:var(--neg-t);} .z.cold{color:var(--pos-t);}
+.chips{display:flex;flex-wrap:wrap;gap:5px;}
+.chips li{display:flex;gap:6px;align-items:baseline;
+  border:1px solid var(--seam);padding:3px 7px;border-radius:2px;}
+.term{font-weight:600;font-size:12.5px;}
+
+/* 여론 방향 */
+.tally{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;}
+.tally-n{font-family:var(--tally);font-size:56px;line-height:.92;
+  font-weight:700;letter-spacing:-.03em;}
+.tally-n.pos{color:var(--pos-t);} .tally-n.neg{color:var(--neg-t);}
+.tally-n.flat{color:var(--fg2);}
+.delta{display:inline-flex;align-items:center;gap:4px;font-size:13px;}
+.delta.pos{color:var(--pos-t);} .delta.neg{color:var(--neg-t);}
+.delta.flat{color:var(--fg2);}
+.ico{width:11px;height:11px;stroke:currentColor;stroke-width:1.6;
+  stroke-linecap:round;stroke-linejoin:round;flex:none;}
+.hist{margin:10px 0 2px;}
+.hist svg{width:100%;height:46px;display:block;}
+.hs-zero{stroke:var(--seam-s);stroke-width:1;stroke-dasharray:2 3;}
+.hs-line{fill:none;stroke:var(--fg2);stroke-width:1.4;
+  stroke-linejoin:round;vector-effect:non-scaling-stroke;}
+.hs-onset{stroke:var(--alert);stroke-width:1;stroke-dasharray:3 2;}
+.hs-dot{fill:var(--alert);}
+.hs-now{fill:var(--fg);}
+.hist figcaption{display:flex;gap:10px;justify-content:space-between;
+  font-size:11px;color:var(--fg3);margin-top:3px;}
+.ratio{display:flex;height:9px;margin:12px 0 8px;
+  border:1px solid var(--seam);}
+.r-pos{background:var(--pos-m);} .r-neu{background:var(--neu-m);}
+.r-neg{background:var(--neg-m);}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;}
+.legend.wide{gap:6px 18px;margin-top:8px;}
+.legend li{display:flex;align-items:center;gap:5px;}
+.legend b{font-weight:700;}
+.sw{width:9px;height:9px;flex:none;border-radius:1px;}
+.sw.pos{background:var(--pos);} .sw.neu{background:var(--neu);}
+.sw.neg{background:var(--neg);} .sw.gain{background:var(--gain);}
+.ratio+.legend .sw.pos{background:var(--pos-m);}
+.ratio+.legend .sw.neu{background:var(--neu-m);}
+.ratio+.legend .sw.neg{background:var(--neg-m);}
+.sw.idx{background:transparent;border-top:2px solid var(--fg);height:0;width:14px;}
+.consensus{margin-top:10px;display:flex;gap:8px;align-items:baseline;
+  font-size:12.5px;}
+.consensus b{font-size:15px;}
+.pos{color:var(--pos-t);} .neg{color:var(--neg-t);} .flat{color:var(--fg2);}
+
+/* 주도 지수 */
+.gauge{display:flex;align-items:baseline;gap:9px;}
+.g-n{font-family:var(--tally);font-size:44px;line-height:.95;font-weight:700;}
+.g-n.g-hi{color:var(--neg-t);} .g-n.g-mid{color:var(--alert);}
+.g-n.g-lo{color:var(--fg2);}
+.g-g{font-size:14px;font-weight:700;}
+.parts{margin-top:11px;}
+.parts li{display:grid;grid-template-columns:42px 1fr 34px 38px;
+  gap:7px;align-items:center;padding:3px 0;font-size:12px;}
+.pl{color:var(--fg2);}
+.pbar{height:5px;background:var(--seam);position:relative;}
+.pbar i{position:absolute;inset:0 auto 0 0;background:var(--fg2);}
+.zlist.vol li{display:grid;grid-template-columns:34px 1fr 34px;gap:8px;
+  align-items:center;padding:3px 0;}
+.vbar{height:6px;background:var(--seam);position:relative;}
+.vbar i{position:absolute;inset:0 auto 0 0;background:var(--neu-m);}
+.zlist.vol .tnum{text-align:right;font-size:12px;}
+.cstats{display:grid;grid-template-columns:1fr 1fr;gap:1px;
+  background:var(--seam);border:1px solid var(--seam);margin-top:12px;}
+.cs{background:var(--panel);padding:5px 8px;}
+.cs dt{font-size:10.5px;color:var(--fg3);}
+.cs dd{font-size:14px;}
+.cs .ex{margin:2px 0 0;font-size:10.5px;line-height:1.35;color:var(--fg3);}
+.lead{margin:8px 0 4px;}
+.lead h3{font-size:11.5px;color:var(--fg3);margin:0 0 4px;font-weight:500;}
+.lead ul{list-style:none;padding:0;margin:0;font-size:12.5px;}
+.lead li{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;padding:2px 0;}
+.lead a{color:var(--fg);text-decoration:underline;text-underline-offset:2px;}
+.lead .tag{font-size:10.5px;padding:0 5px;border:1px solid var(--fg3);border-radius:3px;color:var(--fg2);}
+.caveat{display:flex;gap:5px;align-items:flex-start;margin-top:11px;
+  font-size:11px;color:var(--alert);line-height:1.4;}
+.caveat .ico{margin-top:2px;}
+
+/* ---- 섹션 ---- */
+.sec{border-top:1px solid var(--seam);padding:18px 0 4px;}
+.kq-f{display:flex;gap:6px;max-width:480px;}.kq-in{flex:1;min-width:0;font:inherit;padding:4px 8px;
+background:var(--bg,transparent);color:inherit;border:1px solid var(--seam-s);border-radius:3px;}
+.kq-out{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;margin-top:12px;}
+.kq-c{border:1px solid var(--seam);border-radius:4px;padding:10px 12px;min-width:0;}.kq-c h3{margin:0 0 6px;}
+.kq-bar{display:flex;height:8px;border-radius:2px;overflow:hidden;background:var(--seam);margin:6px 0 2px;}
+.kq-hot{margin:8px 0 0;padding:0;list-style:none;font-size:12.5px;}.kq-hot li{margin:3px 0;overflow-wrap:anywhere;}
+.sec h2{margin-bottom:2px;}
+.sec h3{margin:16px 0 7px;}
+
+/* 시그니처: 개표 추이판 — 유일하게 채도를 갖는 면 */
+.chart svg{width:100%;height:auto;display:block;}
+.bd{transform-origin:bottom;transform-box:fill-box;}
+.bd.pos{fill:var(--pos);} .bd.neu{fill:var(--neu);} .bd.neg{fill:var(--neg);}
+.gain{fill:var(--gain);}
+.idx{fill:none;stroke:var(--fg);stroke-width:1.8;stroke-linejoin:round;}
+.idxd{fill:var(--fg);}
+.idx.i-arca{stroke:var(--alert);stroke-dasharray:5 3;}
+.idxd.i-arca{fill:var(--alert);}
+.sw.idx.i-arca{border-top:2px dashed var(--alert);}
+.idx.i-dc{stroke:var(--dc);stroke-dasharray:2 3;}
+.idxd.i-dc{fill:var(--dc);}
+.sw.idx.i-dc{border-top:2px dotted var(--dc);}
+.xs{fill:var(--fg3);font-size:9px;text-anchor:middle;}
+.t48 .sg,.split .sg{border-left:1px solid var(--seam);}
+.tw2{overflow-x:auto;}
+.split .src{margin:0;}
+.split{border-collapse:collapse;width:100%;font-size:12.5px;}
+.split th,.split td{padding:5px 8px;border-bottom:1px solid var(--seam);text-align:left;}
+.split thead th{font-size:11px;color:var(--fg3);font-weight:600;}
+.split tbody th{font-weight:600;white-space:nowrap;}
+.split .sp{display:flex;align-items:center;gap:8px;}
+.split .sp .spark{flex:1;min-width:80px;height:22px;}
+.split .sp b{font-weight:500;color:var(--fg2);min-width:28px;text-align:right;}
+.split tr.kw-new th{color:var(--alert);}
+.split .ib{min-width:120px;}
+.yg{stroke:var(--seam);stroke-width:1;}
+.zg{stroke:var(--seam-s);stroke-width:1;stroke-dasharray:2 3;}
+.xt,.yt{fill:var(--fg3);font-size:10px;}
+.xt{text-anchor:middle;} .yt{text-anchor:end;}
+
+/* 시간 × 키워드 */
+.hm{border-collapse:collapse;width:100%;}
+.hm th,.hm td{border:1px solid var(--seam);}
+.hm .hx{font-size:9.5px;color:var(--fg3);font-weight:400;padding:2px 0;
+  text-align:center;}
+.hm .hk{text-align:left;font-size:12px;font-weight:600;padding:3px 8px 3px 2px;
+  white-space:nowrap;}
+.hm .hk .aux{margin-left:6px;}
+.hc{height:20px;text-align:center;}
+.hc.nodata,.hx.nodata{background:repeating-linear-gradient(135deg,
+  transparent 0 3px,var(--seam) 3px 4px);}
+.hx.nodata{color:var(--fg3);}
+.hc.l0{background:transparent;}
+.hc.l1{background:color-mix(in srgb,var(--neu-m) 26%,transparent);}
+.hc.l2{background:color-mix(in srgb,var(--neu-m) 52%,transparent);}
+.hc.l3{background:color-mix(in srgb,var(--neu-m) 76%,transparent);}
+.hc.l4{background:var(--neu-m);}
+.hc.bst{position:relative;}
+.hc.bst::after{content:"";position:absolute;inset:4px;margin:auto;width:10px;height:10px;
+  border-radius:50%;border:2px solid var(--fg);box-sizing:border-box;}
+.hc.bst-sustained::after{background:var(--fg);}
+.hc.bst-pending::after{border-style:dashed;}
+.hm-sm,.hm-sm-cap{display:none;}
+.spark{width:160px;height:22px;flex:1 1 120px;}
+.spark rect{fill:var(--neu-m);}
+
+/* 표 */
+.tw{overflow-x:auto;}
+table.kt,table.at{border-collapse:collapse;width:100%;font-size:12px;}
+.kt th,.kt td,.at th,.at td{padding:5px 8px;text-align:right;
+  border-bottom:1px solid var(--seam);white-space:nowrap;}
+.kt thead th:first-child,.at thead th:first-child{text-align:left;}
+.kt thead th,.at thead th{font-size:10.5px;color:var(--fg3);font-weight:400;
+  border-bottom:1px solid var(--seam-s);letter-spacing:.02em;}
+.kt tbody th,.at tbody th,.at .akw-c{text-align:left;}
+.at .akw-c{white-space:normal;width:40%;color:var(--fg2);}
+.kt tbody th,.at tbody th{font-weight:600;}
+.kt tbody tr:hover,.at tbody tr:hover{background:var(--seam);}
+.ib{display:inline-flex;align-items:center;gap:9px;justify-content:flex-end;}
+.ib-track{position:relative;width:74px;height:7px;flex:none;
+  background:var(--seam);}
+.ib-axis{position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;
+  background:var(--seam-s);}
+.ib-f{height:7px;position:absolute;top:0;}
+.ib-f.pos{left:50%;background:var(--pos-m);}
+.ib-f.neg{right:50%;background:var(--neg-m);}
+.ib-v{min-width:56px;text-align:right;}
+.kcards,.acards{display:none;}
+
+/* 승인 대기 */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:18px;}
+
+/* 대표 글 */
+.posts li{padding:7px 0;border-bottom:1px solid var(--seam);}
+.posts a{font-size:13px;font-weight:600;}
+.pm{display:flex;flex-wrap:wrap;gap:3px 12px;align-items:baseline;
+  margin-top:3px;font-size:11.5px;color:var(--fg2);}
+.est{border:1px solid var(--alert);color:var(--alert);font-size:10px;
+  padding:0 4px;border-radius:2px;}
+
+/* 각주 */
+.notes{border-top:1px solid var(--seam-s);margin-top:22px;
+  padding:14px 0 36px;}
+.notes summary{cursor:pointer;font-size:12.5px;font-weight:600;
+  color:var(--fg2);}
+.notes summary:hover{color:var(--fg);}
+.nb{margin-top:14px;font-size:12px;color:var(--fg2);max-width:78ch;}
+.nb h3{margin:16px 0 7px;}
+.nb dl div{padding:4px 0;border-bottom:1px solid var(--seam);}
+.nb dt{font-weight:600;color:var(--fg);font-size:11.5px;}
+.nb dd{margin-top:2px;}
+.nb ul{margin-top:4px;}
+.nb li{padding:3px 0 3px 12px;position:relative;}
+.nb li::before{content:"";position:absolute;left:0;top:10px;width:5px;
+  height:1px;background:var(--seam-s);}
+
+/* 커스텀 스크롤바 — 그리지 않은 면도 디자인을 입는다 */
+*{scrollbar-width:thin;scrollbar-color:var(--seam-s) transparent;}
+::-webkit-scrollbar{height:9px;width:9px;}
+::-webkit-scrollbar-track{background:transparent;}
+::-webkit-scrollbar-thumb{background:var(--seam-s);border-radius:0;}
+::-webkit-scrollbar-thumb:hover{background:var(--fg3);}
+
+/* ---- 390px 동등 지원: 좁아지면 형태를 바꾼다 ---- */
+@media (max-width:900px){
+  .cols.c4,.cols.c3,.cols.c2{grid-template-columns:1fr;}
+  .quality{grid-template-columns:repeat(2,1fr);}
+  .two{grid-template-columns:1fr;}
+}
+@media (max-width:620px){
+  .bv,.bt,.idxt{display:none;}  /* 축소된 SVG 위 숫자는 읽히지 않는다 — 상세표로 본다 */
+  .wrap{padding:0 16px;}
+  .head{padding:16px;gap:14px;}
+  .tally-n{font-size:46px;}
+  .hm-pc{display:none;}
+  .hm-sm{display:block;}
+  .hm-sm-cap{display:block;}
+  .hm-sm li{display:flex;align-items:center;gap:9px;padding:5px 0;
+    border-bottom:1px solid var(--seam);}
+  .hm-sm li:last-child{border-bottom:0;}
+  .sk{font-size:12px;font-weight:600;min-width:84px;flex:none;}
+  .sv{font-size:12px;color:var(--fg2);min-width:28px;text-align:right;}
+  .tw{display:none;}
+  .kcards,.acards{display:grid;gap:1px;background:var(--seam);
+    border:1px solid var(--seam);}
+  .kcard,.acard{background:var(--panel);padding:10px 12px;}
+  .kcard h3,.acard h3{font-size:13px;color:var(--fg);margin:0 0 7px;}
+  .akw{font-size:11.5px;color:var(--fg2);margin-top:7px;}
+  .ib-track{width:100%;}
+  .ib{width:100%;}
+  .kcard .ib{min-width:0;width:100%;margin-bottom:8px;}
+  .kcard .ib-track{flex:1 1 auto;width:auto;min-width:0;}
+  .kd{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;}
+  .kd dt{font-size:10.5px;color:var(--fg3);}
+  .kd dd{font-size:13px;}
+  .parts li{grid-template-columns:40px 1fr 32px;}
+  .pw{display:none;}
+  .posts a{font-size:13.5px;}
+  /* viewBox 가 축소되면 10 유저단위는 3.6px 가 된다 — 보정한다 */
+  .xt,.yt{font-size:26px;}
+  .xs{font-size:20px;}
+  .chart svg{overflow:visible;}
+}
+@media (max-width:420px){
+  .quality{grid-template-columns:1fr 1fr;}
+  .quality dd{font-size:15px;}
+}
+@media print{
+  body{background:#fff;color:#000;}
+  .notes{display:none;}
+}
+"""
