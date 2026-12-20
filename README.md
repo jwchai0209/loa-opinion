@@ -110,6 +110,10 @@ schtasks /Create /TN "로아여론분석" /XML "G:\Claude\로아여론분석\작
 
 `run`은 리포트를 만든 뒤 `latest.html`을 Cloudflare Pages에 `index.html`로 덮어쓴다(`config.json`의 `publish`). 주소는 https://loa-opinion.pages.dev 다. 처음 설정할 때는 `npx wrangler login`과 `npx wrangler pages project create loa-opinion --production-branch main`을 한 번 실행한 뒤 `publish.enabled`를 true로 바꾼다. 게시가 실패하면 run이 partial이 되고, 로그에 wrangler 출력이 남는다. 수동 게시는 `python loa_opinion.py publish`로 한다.
 
+## 웹 키워드 결정
+
+키워드 페이지(`keywords.html`)의 추가·이동·삭제·제거 버튼은 `functions/api/decisions`(Pages Functions + KV)로 결정을 보낸다. 로컬 `run`이 시작될 때 `decisions.py`가 결정을 받아 learn 함수로 적용하고 서버에 회신한다 (`python loa_opinion.py sync-decisions`로 수동 실행). 웹은 키워드 파일을 직접 고치지 않는다. 비밀값은 Cloudflare 비밀값 `ADMIN_PASSWORD`, `SYNC_TOKEN`과 로컬 환경변수 `LOA_SYNC_TOKEN`에만 둔다. 등록 절차는 `.report/keyword-web-2026-12-20.md`.
+
 ## 실패 처리
 
 조용한 실패를 만들지 않는다.
