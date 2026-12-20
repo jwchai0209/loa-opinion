@@ -1,0 +1,208 @@
+# 매시간 수집 → 분석 → 리포트 → 게시. 로컬 작업 스케줄러(작업스케줄러_등록.xml)를 대신한다.
+#
+# 켜기 전에 (초안 상태라 기본은 꺼져 있다)
+#   1. 저장소 비밀값: CLAUDE_CODE_OAUTH_TOKEN(있음), CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID,
+#      LOA_SYNC_TOKEN, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
+#   2. 로컬 작업 스케줄러를 끄고, 로컬 data/ 를 R2 의 current/ 에 한 번 올린다
+#   3. 저장소 변수 LOA_HOURLY_ENABLED=true 를 만든다. 없으면 정시 실행은 건너뛰고 수동 실행만 된다
+#
+# 데이터 보관: R2 버킷(기본 loa-data, 변수 LOA_R2_BUCKET 으로 바꿀 수 있다)
+#   current/<파일>.gz          매 실행이 받고 다시 올린다
+#   snapshots/YYYY-MM-DD/      하루 한 번(0시 실행) 사본. 오래된 것은 R2 수명 주기 규칙으로 지운다
+#   보관소가 비어 있거나 닿지 않으면 실행하지 않는다. 빈 DB 로 돌려 기존 기록을 덮어쓰지 않기 위해서다.
+
+name: Hourly Run
+
+on:
+  schedule:
+    - cron: '5 * * * *'   # UTC 기준 매시 5분. 분은 한국 시간과 같다. GitHub 사정으로 수 분~수십 분 늦을 수 있다
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: '웹에 게시한다 (수동 실행 기본은 게시하지 않음)'
+        type: boolean
+        default: false
+
+# 로컬 IgnoreNew 대응: 앞 실행이 끝나기 전에는 새 실행을 시작하지 않는다.
+# 대기열은 하나만 남고 더 쌓인 대기는 GitHub 이 취소한다.
+concurrency:
+  group: loa-hourly
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # 학습 결과(config/*.json)를 main 에 되돌려 쓴다
+
+env:
+  TZ: Asia/Seoul      # 코드가 시간대 없는 datetime.now() 를 쓴다. 빠지면 9시간 밀린다
+  PYTHONUTF8: '1'
+  R2_BUCKET: ${{ vars.LOA_R2_BUCKET || 'loa-data' }}
+  R2_ENDPOINT: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
+  AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+  AWS_DEFAULT_REGION: auto
+  # 새 AWS CLI 의 기본 체크섬 헤더를 R2 가 받지 않는 경우가 있어 필요할 때만 쓰게 한다
+  AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+  AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+
+jobs:
+  run:
+    if: github.event_name == 'workflow_dispatch' || vars.LOA_HOURLY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4   # wrangler(npx) 와 claude CLI
+        with:
+          node-version: '22'
+
+      - name: 의존성 설치
+        run: |
+          python -m pip install beautifulsoup4 lxml requests
+          npm install -g @anthropic-ai/claude-code
+          aws --version   # ubuntu 러너에 기본으로 있다
+
+      # ---------------------------------------------------------------- 데이터 복원
+      - name: 데이터 복원 (R2)
+        id: restore
+        run: |
+          mkdir -p data
+          if ! aws s3 ls "s3://$R2_BUCKET/current/" --endpoint-url "$R2_ENDPOINT" > r2-list.txt; then
+            echo "::error::R2 에 닿지 못했다. 빈 DB 로 돌리면 기록을 덮어쓰므로 실행하지 않는다"
+            exit 1
+          fi
+          if ! grep -q 'loa\.db\.gz' r2-list.txt; then
+            echo "::error::R2 current/ 에 loa.db.gz 가 없다. 로컬 data/ 를 먼저 올려야 한다"
+            cat r2-list.txt
+            exit 1
+          fi
+          aws s3 cp "s3://$R2_BUCKET/current/" data/ --recursive --endpoint-url "$R2_ENDPOINT" --only-show-errors
+          gunzip -f data/*.gz
+          ls -la data/
+
+      # 수동 실행은 publish 를 고르지 않으면 게시하지 않는다.
+      # config.json 은 되돌려 쓰지 않으므로 여기서 고쳐도 저장소에 남지 않는다.
+      - name: 게시 여부 결정
+        if: github.event_name == 'workflow_dispatch' && inputs.publish != true
+        run: |
+          python - <<'EOF'
+          import json, pathlib
+          p = pathlib.Path("config/config.json")
+          cfg = json.loads(p.read_text(encoding="utf-8"))
+          cfg["publish"]["enabled"] = False
+          p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+          print("수동 실행: 게시하지 않는다")
+          EOF
+
+      # ---------------------------------------------------------------- 실행
+      # run 은 단계가 실패해도 기록한 뒤 종료코드 0 으로 끝난다. 실제 상태는 출력으로 판정한다(맨 아래 단계).
+      # 단계 제한을 잡 제한보다 짧게 두어, 시간이 넘어도 아래 저장 단계는 돈다.
+      - name: 실행
+        id: run
+        timeout-minutes: 42
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          LOA_SYNC_TOKEN: ${{ secrets.LOA_SYNC_TOKEN }}
+        run: |
+          set -o pipefail
+          python loa_opinion.py run 2>&1 | tee run-output.txt
+
+      # ---------------------------------------------------------------- 데이터 저장
+      # WAL 을 본 파일에 합치고 무결성을 확인한 뒤에만 올린다. 깨진 DB 로 R2 를 덮어쓰지 않는다.
+      - name: 데이터 저장 (R2)
+        if: always() && steps.restore.outcome == 'success' && steps.run.outcome != 'skipped'
+        run: |
+          python - <<'EOF'
+          import pathlib, sqlite3, sys
+          bad = []
+          for p in sorted(pathlib.Path("data").glob("*.db")):
+              conn = sqlite3.connect(p)
+              conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+              ok = conn.execute("PRAGMA quick_check").fetchone()[0]
+              conn.close()
+              print(p.name, ok)
+              if ok != "ok":
+                  bad.append(p.name)
+          if bad:
+              print("::error::무결성 검사 실패: %s. R2 에 올리지 않는다" % ", ".join(bad))
+              sys.exit(1)
+          EOF
+          rm -rf upload && mkdir upload
+          for f in data/*.db data/summary_cache.json data/decisions_applied.json; do
+            [ -f "$f" ] && gzip -c "$f" > "upload/$(basename "$f").gz"
+          done
+          ls -la upload/
+          aws s3 cp upload/ "s3://$R2_BUCKET/current/" --recursive --endpoint-url "$R2_ENDPOINT" --only-show-errors
+          if [ "$(date +%H)" = "00" ]; then
+            day=$(date +%F)
+            aws s3 cp upload/ "s3://$R2_BUCKET/snapshots/$day/" --recursive --endpoint-url "$R2_ENDPOINT" --only-show-errors
+            echo "하루 사본: snapshots/$day/"
+          fi
+
+      # 학습과 웹 결정이 고친 키워드·사전을 main 에 되돌려 쓴다.
+      # 협업 규약(.shared/workflow-protocol.md)대로 푸시 전에 pull --rebase 를 하고, 그 사이 다른 push 가 끼면 다시 한다.
+      - name: 학습 결과 반영
+        if: always() && steps.run.outcome != 'skipped'
+        run: |
+          git checkout -- config/config.json   # 게시 끄기로 고친 것은 되돌린다 (rebase 가 막히지 않게)
+          git config user.name "loa-hourly"
+          git config user.email "loa-hourly@users.noreply.github.com"
+          git add config/keywords.json config/lexicon.json config/rejected.json
+          if git diff --cached --quiet; then
+            echo "바뀐 학습 결과 없음"; exit 0
+          fi
+          git commit -m "정시 실행 학습 결과 반영 ($(date '+%Y-%m-%d %H:%M'))"
+          for i in 1 2 3 4; do
+            if ! git pull --rebase origin main; then
+              git rebase --abort || true
+              echo "::error::학습 결과가 main 과 충돌했다. 이번 실행의 키워드·사전 변경은 반영되지 않았다"
+              exit 1
+            fi
+            if git push origin HEAD:main; then exit 0; fi
+            sleep $((i * 5))
+          done
+          echo "::error::학습 결과 push 4회 실패"
+          exit 1
+
+      # 공개 저장소라 artifact 는 누구나 받을 수 있다. 수집 원문(failed_html)은 올리지 않는다.
+      - name: 로그 보관
+        if: always() && steps.run.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: loa-logs-${{ github.run_id }}
+          path: |
+            logs/collect.log*
+            run-output.txt
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # ---------------------------------------------------------------- 판정
+      # partial(디시 시간 상한 등)은 경고만, 단계 붕괴와 게시 실패는 실패로 표시한다.
+      - name: 실행 상태 판정
+        if: always() && steps.run.outcome != 'skipped'
+        run: |
+          out=run-output.txt
+          [ -f "$out" ] || { echo "::error::실행 출력이 없다"; exit 1; }
+          line=$(grep -E '^run 완료' "$out" | tail -1 || true)
+          {
+            echo "### 정시 실행"
+            echo ""
+            echo "- 결과: ${line:-출력에 run 완료 줄이 없다}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$line" ]; then
+            echo "::error::run 이 끝까지 가지 못했다"; exit 1
+          fi
+          if echo "$line" | grep -qE 'crashed|=failed|publish_failed'; then
+            echo "::error::$line"; exit 1
+          fi
+          if echo "$line" | grep -q '문제 있음'; then
+            echo "::warning::$line"
+          fi
