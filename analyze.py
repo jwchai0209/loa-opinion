@@ -777,8 +777,41 @@ def build_analysis(conn, start: datetime, end: datetime, cfg: dict) -> dict:
         "top_terms": top_terms(conn, posts, buckets, cfg),
         "keyword_changes": keyword_changes(posts, buckets),
         "current": current_opinion(hourly, buckets),
+        "kpi": kpi_cards(conn, start, end, posts),
         "search_index": search_index(posts),
         "focus": focus_topics(posts, buckets, cfg["report"].get("focus_topics") or []),
+    }
+
+
+def _kpi_window(posts) -> dict:
+    """한 구간의 지표 카드 원자료. 판정 글이 없으면 순감성은 None."""
+    lab = Counter(p["label"] for p in posts if p["label"])
+    decided = lab.get(POS, 0) + lab.get(NEU, 0) + lab.get(NEG, 0)
+    return {
+        "mentions": len(posts),
+        "net": (lab.get(POS, 0) - lab.get(NEG, 0)) / decided if decided else None,
+        "decided": decided,
+        "authors": len({(_source_of(p), p["author"]) for p in posts if p["author"]}),
+    }
+
+
+def kpi_cards(conn, start: datetime, end: datetime, posts, hours: int = 3) -> dict:
+    """지표 카드: 언급량·속도·순감성·고유 작성자. 비교 대상은 전날 같은 구간.
+    속도 = 최근 `hours`시간 글 수 / hours (전날 같은 시간대와 비교)."""
+    from store import posts_in_range
+    day = timedelta(hours=24)
+    cut = end - timedelta(hours=hours)
+    s_prev, e_prev = (start - day).strftime(TS_FMT), (end - day).strftime(TS_FMT)
+    prev_posts = posts_in_range(conn, s_prev, e_prev)
+    cur = _kpi_window(posts)
+    prev = _kpi_window(prev_posts)
+    cut_s, cut_prev = cut.strftime(TS_FMT), (cut - day).strftime(TS_FMT)
+    recent = [p for p in posts if p["posted_at"] >= cut_s]
+    recent_prev = [p for p in prev_posts if p["posted_at"] >= cut_prev]
+    return {
+        "hours": hours, "cur": cur, "prev": prev,
+        "speed": len(recent) / hours, "speed_prev": len(recent_prev) / hours,
+        "speed_posts": len(recent), "speed_prev_posts": len(recent_prev),
     }
 
 

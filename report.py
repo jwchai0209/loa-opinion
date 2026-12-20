@@ -55,7 +55,7 @@ def render(datas: dict, cfg: dict) -> str:
         '<div class="band"><div class="wrap">',
         _row("종합 요약 (%s)" % day, datas, COLS3,
              lambda d: _sum_urgent(d) + _sum_news(d)
-             + '<h3 class="sub-h">하루 여론</h3>' + _sum_grade(d),
+             + '<h3 class="sub-h">하루 여론</h3>' + _sum_grade(d) + _sum_kpi(d),
              note=GRADE_NOTE),
         _row("주요 키워드 (%s)" % day, datas, COLS3, _sum_cloud,
              note="크기는 등장 글 수, 색은 그 글들의 평균 감성. N은 임계를 넘어 급등한 키워드"),
@@ -1166,6 +1166,48 @@ def _sum_grade(data) -> str:
                 pct(tot["neg"]), pct(tot["pos"]), decided))
 
 
+def _kpi_delta(cur, prev, pct=True, unit="") -> str:
+    """전날 같은 구간 대비 변화. 비교값이 없거나 0이면 표시하지 않는다."""
+    if cur is None or prev is None or (pct and not prev):
+        return ""
+    if pct:
+        v = (cur - prev) / prev
+        txt, cls = "%+.0f%%" % (100 * v), "pos" if v > 0 else "neg" if v < 0 else "flat"
+    else:
+        v = cur - prev
+        txt, cls = "%+.0f%s" % (100 * v, unit), "pos" if v > 0 else "neg" if v < 0 else "flat"
+    return '<span class="kpi-d tnum %s">전날 같은 구간 대비 %s</span>' % (cls, txt)
+
+
+def _sum_kpi(data) -> str:
+    """지표 카드(언급량·속도·순감성·고유 작성자). 값이 없는 카드는 뺀다."""
+    k = data.get("kpi")
+    if not k:
+        return ""
+    cur, prev, h = k["cur"], k["prev"], k["hours"]
+    cards = []
+    if cur["mentions"]:
+        cards.append(("언급량", "%d건" % cur["mentions"],
+                      "구간 안 글 수", _kpi_delta(cur["mentions"], prev["mentions"])))
+        cards.append(("속도", "%s건/시간" % _num(k["speed"], 1),
+                      "최근 %d시간 글 수 ÷ %d" % (h, h),
+                      _kpi_delta(k["speed"], k["speed_prev"])))
+    if cur["net"] is not None:
+        cards.append(("순감성", _num(100 * cur["net"], 0, plus=True) + "%",
+                      "(긍정 글 − 부정 글) ÷ 판정 글 × 100",
+                      _kpi_delta(cur["net"], prev["net"], pct=False, unit="%p")))
+    if cur["authors"]:
+        cards.append(("고유 작성자", "%d명" % cur["authors"],
+                      "구간 안 글쓴이 수 (닉네임 기준, 중복 제외)",
+                      _kpi_delta(cur["authors"], prev["authors"])))
+    if not cards:
+        return ""
+    return '<div class="kpis">%s</div>' % "".join(
+        '<div class="kpi"><div class="kpi-n">%s</div><div class="kpi-v tnum">%s</div>'
+        '<div class="kpi-f">%s</div>%s</div>' % (_esc(n), _esc(v), _esc(f), d)
+        for n, v, f, d in cards)
+
+
 def _sum_cloud(data) -> str:
     terms = data.get("top_terms") or []
     if not terms:
@@ -1588,6 +1630,10 @@ ul,ol{list-style:none;}
 .dc.g2,.sw.dcg.g2{background:var(--neu);} .dc.g3,.sw.dcg.g3{background:var(--pos-m);}
 .dc.g4,.sw.dcg.g4{background:var(--pos);} .dc.gx{background:var(--neu-m);opacity:.6;}
 .dirlegend{display:flex;flex-wrap:wrap;gap:4px 12px;list-style:none;padding:0;}
+.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0;}
+.kpi{border:1px solid var(--line,#ddd);border-radius:6px;padding:8px 10px;}
+.kpi-n{font-size:11px;color:var(--fg3);} .kpi-v{font-size:18px;font-weight:700;margin:2px 0;}
+.kpi-f{font-size:11px;color:var(--fg3);} .kpi-d{display:block;font-size:11px;margin-top:2px;}
 .evid{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin:0;}
 .evid dt{font-size:11px;color:var(--fg3);} .evid dd{margin:2px 0 0;font-size:14px;font-weight:600;}
 .cloud{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;
