@@ -654,7 +654,9 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
             raise
     kw_page = latest.parent / "keywords.html"   # 승인 대기 키워드 대시보드
     kw_page.write_text(report_mod.render_keywords(datas["all"]), encoding="utf-8")
-    log.info("리포트 생성: %s (아카이브 %s, 키워드 대시보드 %s)", latest, archive.name, kw_page.name)
+    (latest.parent / "query.html").write_text(report_mod.render_query(datas["all"]), encoding="utf-8")
+    log.info("리포트 생성: %s (아카이브 %s, 키워드 대시보드 %s, 여론조사 query.html)",
+             latest, archive.name, kw_page.name)
     return latest
 
 
@@ -672,9 +674,10 @@ def do_publish(cfg, html_path: Path) -> str | None:
     stage = common.DATA_DIR / "publish"
     stage.mkdir(exist_ok=True)
     shutil.copyfile(html_path, stage / "index.html")
-    kw_page = html_path.parent / "keywords.html"
-    if kw_page.exists():
-        shutil.copyfile(kw_page, stage / "keywords.html")
+    for extra in ("keywords.html", "query.html"):
+        page = html_path.parent / extra
+        if page.exists():
+            shutil.copyfile(page, stage / extra)
     r = subprocess.run([npx, "--yes", "wrangler", "pages", "deploy", str(stage),
                         "--project-name", pub["project"], "--branch", "main",
                         "--commit-dirty=true"],

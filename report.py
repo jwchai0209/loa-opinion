@@ -34,13 +34,15 @@ def render(datas: dict, cfg: dict) -> str:
     """datas = {"all": 합산 분석, "inven": ..., "arca": ...}. 소스 DB 가 없으면 키가 빠진다."""
     d0 = datas["all"]
     urls = {k: v["post_url"] for k, v in cfg["sources"].items()}
+    rcfg = {**REPORT_DEFAULTS, **(cfg.get("report") or {})}
     for d in datas.values():
         d["_urls"] = urls
+        d["_rcfg"] = rcfg
     rng = d0["range"]
     buckets = rng["buckets"]
     engine_mode, engine_note = _engine_mode(d0["quality"], (datas.get("inven") or {}).get("last_run"))
-    an = lambda d: (_block_anomaly(d, buckets, d["hourly"]) if not _baseline_note(d)
-                    else '<p class="empty">직전 7일 기준선이 아직 없다</p>')
+    an = lambda d: (_block_anomaly(d, buckets, d["hourly"]) if not _baseline_note(d) else "")
+    day = "최근 %d시간" % len(buckets)
 
     parts = [
         "<!DOCTYPE html>",
@@ -51,19 +53,21 @@ def render(datas: dict, cfg: dict) -> str:
         "</head><body>",
         _header(datas, engine_mode, engine_note),
         '<div class="band"><div class="wrap">',
-        _row("종합 요약 (최근 3시간)", datas, COLS3,
-             lambda d: _sum_news(d) + '<h3 class="sub-h">현재 여론</h3>' + _sum_grade(d),
+        _row("종합 요약 (%s)" % day, datas, COLS3,
+             lambda d: _sum_urgent(d) + _sum_news(d)
+             + '<h3 class="sub-h">하루 여론</h3>' + _sum_grade(d),
              note=GRADE_NOTE),
-        _row("주요 키워드", datas, COLS3, _sum_cloud,
-             note="크기는 등장 글 수, 색은 그 글들의 평균 감성"),
+        _row("주요 키워드 (%s)" % day, datas, COLS3, _sum_cloud,
+             note="크기는 등장 글 수, 색은 그 글들의 평균 감성. N은 임계를 넘어 급등한 키워드"),
         _baseline_note(d0),
         _row("이상 감지", datas, COLS3, an, note=ANOMALY_NOTE % _num(d0.get("_zthr", 2.5), 1),
              empty="평소와 다르지 않다", skip_if_empty=True),
-        _row("구간 여론 방향", datas, COLS3, lambda d: _block_direction(d, buckets, d["hourly"])),
+        _row("구간 여론 방향 (%d시간 단위)" % rcfg["block_hours"], datas, COLS3,
+             lambda d: _block_direction(d, buckets, d["hourly"]), note=DIRECTION_NOTE),
         _row("주도 지수", datas, COLS3, _block_coordination, note=COORD_NOTE),
         "</div></div>",
         '<main class="wrap">',
-        _section_query(d0),
+        _query_link(),
         _section_trend(datas, buckets),
         _section_heatmap(d0, buckets),
         _section_split_heatmap(datas, buckets),
@@ -84,6 +88,12 @@ def render(datas: dict, cfg: dict) -> str:
     out = "".join(parts)
     log.info("리포트 렌더링: %d자 (글 %d, 버킷 %d)", len(out), d0["totals"]["posts"], len(buckets))
     return out
+
+
+# 리포트 임계·단위 기본값 — config.json 의 report 가 덮는다
+REPORT_DEFAULTS = {"urgent_z": 2.5, "block_hours": 3, "block_keywords": 2}
+DIRECTION_NOTE = ("한 칸은 3시간이다. 색은 그 시간대 여론 지수의 등급(매우 부정~매우 긍정)이고, "
+                  "아래 글자는 그 시간대 글에 가장 많이 나온 주요 키워드다.")
 
 
 def _row(title, datas, cols, fn, note="", empty="자료 없음", cls="", skip_if_empty=False) -> str:
@@ -108,7 +118,7 @@ def _post_url(p, d) -> str:
     return d["_urls"][p.get("source") or d["source"]].format(uid=p["uid"])
 
 
-GRADE_NOTE = ("여론 지수는 글이 얼마나 많은지가 아니라 <b>분위기</b>다. "
+GRADE_NOTE = ("하루 지수는 구간 전체, 3시간 지수는 최근 3시간이다. 여론 지수는 글이 얼마나 많은지가 아니라 <b>분위기</b>다. "
               "−1(전부 부정)에서 +1(전부 긍정)까지이고, 반응 많은 글에 가중한다. "
               "±0.10 안은 중립, ±0.30 밖은 매우. "
               "직전 대비는 그 지수가 앞 3시간보다 얼마나 올랐는지다(+는 덜 부정적).")
@@ -305,67 +315,60 @@ def _block_anomaly(data, buckets, hourly) -> str:
             % (body, spike_html))
 
 
+def _grade_of(idx):
+    """여론 지수 → (등급 번호 0~4, 라벨). 경계는 analyze.GRADES."""
+    from analyze import GRADES
+    if idx is None:
+        return None, "판정 불가"
+    for i, (edge, label) in enumerate(GRADES):
+        if idx < edge:
+            return i, label
+    return len(GRADES) - 1, GRADES[-1][1]
+
+
+def _block_terms(data, blk_buckets, n) -> list:
+    """3시간 칸 안 글에 가장 많이 나온 주요 키워드 (top_terms 어휘, search_index 본문 앞부분 기준)."""
+    want = set(blk_buckets)
+    texts = [r[7] for r in data.get("search_index") or [] if r[0] in want]
+    scored = []
+    for t in data.get("top_terms") or []:
+        c = sum(1 for tx in texts if t["term"] in tx)
+        if c:
+            scored.append((-c, t["term"]))
+    return [term for _, term in sorted(scored)[:n]]
+
+
 def _block_direction(data, buckets, hourly) -> str:
-    """여론 방향 — 표식 수치는 반드시 최근 이력과 변곡 지점을 함께 보인다."""
+    """구간 여론 방향 — 3시간 칸마다 등급 색과 주요 키워드. 칸 수치는 그 칸 글의 가중 평균."""
+    from analyze import _window
+    rc = data.get("_rcfg") or REPORT_DEFAULTS
+    step, nkw = rc["block_hours"], rc["block_keywords"]
     tot = data["totals"]
-    idx = tot["index"]
-    series = [(b, (hourly.get(b) or {}).get("index")) for b in buckets]
-    have = [(b, v) for b, v in series if v is not None]
-
-    prev = have[-2][1] if len(have) >= 2 else None
-    cur = have[-1][1] if have else None
-    delta = (cur - prev) if (cur is not None and prev is not None) else None
-
-    # 변곡 지점: 시간 간 변화가 가장 큰 곳
-    onset = None
-    if len(have) >= 2:
-        swings = [(abs(have[i][1] - have[i - 1][1]), have[i][0])
-                  for i in range(1, len(have))]
-        biggest = max(swings)
-        if biggest[0] >= 0.08:
-            onset = biggest[1]
-
-    spark = _index_history(series, onset)
-    decided = tot["pos"] + tot["neu"] + tot["neg"]
-    bands = ""
-    if decided:
-        bands = ('<div class="ratio" role="img" aria-label="긍정 %d, 중립 %d, 부정 %d">'
-                 '<span class="r-pos" style="flex:%d"></span>'
-                 '<span class="r-neu" style="flex:%d"></span>'
-                 '<span class="r-neg" style="flex:%d"></span></div>'
-                 '<ul class="legend">'
-                 '<li><i class="sw pos"></i>긍정 <b class="tnum">%s</b>'
-                 '<span class="tnum aux">%d</span></li>'
-                 '<li><i class="sw neu"></i>중립 <b class="tnum">%s</b>'
-                 '<span class="tnum aux">%d</span></li>'
-                 '<li><i class="sw neg"></i>부정 <b class="tnum">%s</b>'
-                 '<span class="tnum aux">%d</span></li></ul>' % (
-                     tot["pos"], tot["neu"], tot["neg"],
-                     tot["pos"], tot["neu"], tot["neg"],
-                     _pct(tot["pos"] / decided, 0), tot["pos"],
-                     _pct(tot["neu"] / decided, 0), tot["neu"],
-                     _pct(tot["neg"] / decided, 0), tot["neg"]))
-
-    cons = [h["consensus"] for h in hourly.values() if h["consensus"] is not None]
-    cons_n = sum(h["consensus_n"] for h in hourly.values())
-    cons_html = ""
-    if cons:
-        avg = sum(cons) / len(cons)
-        cons_html = ('<p class="consensus">댓글 동조도 '
-                     '<b class="tnum %s">%s</b>'
-                     '<span class="aux tnum">투표 %d건</span></p>' % (
-                         "pos" if avg >= 0 else "neg", _num(avg, 2, plus=True),
-                         cons_n))
-
+    if not buckets:
+        return ""
+    cells = []
+    for i in range(0, len(buckets), step):
+        bs = buckets[i:i + step]
+        w = _window(hourly, bs)
+        g, label = _grade_of(w["index"])
+        kws = _block_terms(data, bs, nkw)
+        cells.append(
+            '<li class="dc g%s" title="%s시~, %s, 지수 %s, 글 %d건">'
+            '<span class="dc-h tnum">%s시</span><span class="dc-g">%s</span>'
+            '<span class="dc-k">%s</span></li>' % (
+                "x" if g is None else g, _hour_label(bs[0]), label,
+                _num(w["index"], 2, plus=True), w["posts"],
+                _hour_label(bs[0]), label, _esc(" ".join(kws)) or "&nbsp;"))
+    from analyze import GRADES
+    legend = "".join('<li><i class="sw dcg g%d"></i>%s</li>' % (i, lbl)
+                     for i, (_, lbl) in enumerate(GRADES))
     unscored = ('<p class="hint">판정 안 된 글 <span class="tnum">%d</span>건은 '
                 '분포에서 제외했다</p>' % tot["unscored"]) if tot["unscored"] else ""
-
-    return ('<section class="blk blk-dir"><h2>여론 방향</h2>'
-            '<p class="tally"><span class="tally-n tnum %s">%s</span>'
-            '<span class="tally-d">%s</span></p>'
-            '%s%s%s%s</section>' % (
-                _sign_class(idx), _num(idx, 2, plus=True),
-                _delta_mark(delta), spark, bands, cons_html, unscored))
+    return ('<section class="blk blk-dir"><h2>구간 여론 방향</h2>'
+            '<p class="tally"><span class="tally-n tnum %s">%s</span></p>'
+            '<ol class="dirstrip">%s</ol><ul class="legend dirlegend">%s</ul>%s</section>' % (
+                _sign_class(tot["index"]), _num(tot["index"], 2, plus=True),
+                "".join(cells), legend, unscored))
 
 
 def _sign_class(v) -> str:
@@ -868,6 +871,26 @@ def _impact_bar(imp, lim) -> str:
 
 # --------------------------------------------- 키워드 여론조사 (브라우저에서 집계)
 
+def _query_link() -> str:
+    return ('<section class="sec"><h2>키워드 여론조사</h2><p class="lede">'
+            '<a href="query.html">키워드 여론조사 페이지</a>에서 키워드를 넣어 여론을 따로 본다.'
+            '</p></section>')
+
+
+def render_query(d) -> str:
+    """키워드 여론조사 별도 페이지 (query.html). 메인에는 링크만 둔다."""
+    return "".join([
+        "<!DOCTYPE html>",
+        '<html lang="ko"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        "<title>키워드 여론조사</title>",
+        "<style>%s%s</style>" % (_font_face(), CSS),
+        '</head><body><main class="wrap">',
+        '<p class="aux"><a href="index.html">← 여론 리포트</a></p>',
+        _section_query(d).replace("<h2>", "<h1>", 1).replace("</h2>", "</h1>", 1),
+        "</main></body></html>"])
+
+
 def _section_query(d) -> str:
     """입력한 키워드가 들어간 글만 골라 여론을 따로 집계한다. 키워드는 보는 사람 브라우저에 저장."""
     data = json.dumps({"posts": d.get("search_index") or [], "urls": d["_urls"],
@@ -1080,7 +1103,7 @@ def _sum_news(data) -> str:
         "<li>%s%s</li>" % (_esc(r), '<span class="evs">근거 %s</span>' % ev(refs[i])
                            if i < len(refs) and refs[i] else "")
         for i, r in enumerate(sm.get("reasons") or []))
-    src = ("Haiku가 집계 수치로 작성" if sm.get("engine") == "llm"
+    src = ("최근 3시간 헤드라인. " if sm.get("slot") else "") + ("Haiku가 집계 수치로 작성" if sm.get("engine") == "llm"
            else "LLM 요약 실패. 규칙 기반 문장으로 대체")
     if sm.get("slot"):
         src += ". 헤드라인은 3시간마다 새로 쓴다 (이번: %s 칸)" % sm["slot"]
@@ -1102,27 +1125,45 @@ def _sum_news(data) -> str:
                 _esc(sm.get("headline") or "요약 없음"), reasons, lead, src))
 
 
+def _sum_urgent(data) -> str:
+    """임계(report.urgent_z)를 넘어 급등한 키워드가 있으면 긴급 표시."""
+    terms = _urgent_terms(data)
+    if not terms:
+        return ""
+    return ('<p class="urgent"><b class="urgent-tag">긴급</b> 급등 키워드 %s</p>' % ", ".join(
+        '<span class="term">%s</span><span class="aux tnum"> z %s</span>' % (
+            _esc(t), _num(z, 1)) for t, z in terms[:5]))
+
+
+def _urgent_terms(data) -> list:
+    thr = (data.get("_rcfg") or REPORT_DEFAULTS)["urgent_z"]
+    return [(s["term"], s["z"]) for s in (data.get("spikes") or {}).get("items") or []
+            if s.get("z") is not None and s["z"] >= thr]
+
+
 def _sum_grade(data) -> str:
-    """5단계 여론 방향과 근거 수치 (최근 3시간)."""
+    """5단계 여론 방향. 등급·지수는 하루(구간 전체), 3시간 항목은 따로 표시한다."""
     from analyze import GRADES
-    cur = data["current"]
+    tot, cur = data["totals"], data["current"]
+    g, label = _grade_of(tot["index"])
     scale = "".join('<li class="g%d%s">%s</li>' % (
-        i, " on" if label == cur["grade"] else "", label)
-        for i, (_, label) in enumerate(GRADES))
-    decided = cur["decided"]
+        i, " on" if i == g else "", lbl) for i, (_, lbl) in enumerate(GRADES))
+    decided = tot["pos"] + tot["neu"] + tot["neg"]
     pct = (lambda n: _pct(n / decided, 0)) if decided else (lambda n: "-")
     return ('<div class="sum-grade">'
             '<p class="grade %s">%s</p><ol class="gscale">%s</ol>'
             '<dl class="evid">'
-            '<div><dt>여론 지수</dt><dd class="tnum %s">%s</dd></div>'
-            '<div><dt>직전 %d시간 대비</dt><dd class="tnum %s">%s</dd></div>'
-            '<div><dt>부정 / 긍정</dt><dd class="tnum">'
+            '<div><dt>여론 지수 (하루)</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>최근 %d시간 지수</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>최근 %d시간, 직전 대비</dt><dd class="tnum %s">%s</dd></div>'
+            '<div><dt>부정 / 긍정 (하루)</dt><dd class="tnum">'
             '<span class="neg">%s</span> / <span class="pos">%s</span></dd></div>'
-            '<div><dt>판정 글</dt><dd class="tnum">%d건</dd></div></dl></div>' % (
-                _sign_class(cur["index"]), cur["grade"] or "판정 불가", scale,
-                _sign_class(cur["index"]), _num(cur["index"], 2, plus=True),
+            '<div><dt>판정 글 (하루)</dt><dd class="tnum">%d건</dd></div></dl></div>' % (
+                _sign_class(tot["index"]), label, scale,
+                _sign_class(tot["index"]), _num(tot["index"], 2, plus=True),
+                cur["hours"], _sign_class(cur["index"]), _num(cur["index"], 2, plus=True),
                 cur["hours"], _sign_class(cur["delta"]), _num(cur["delta"], 2, plus=True),
-                pct(cur["neg"]), pct(cur["pos"]), decided))
+                pct(tot["neg"]), pct(tot["pos"]), decided))
 
 
 def _sum_cloud(data) -> str:
@@ -1135,13 +1176,16 @@ def _sum_cloud(data) -> str:
         # 큰 단어가 가운데로 모이게 좌우 번갈아 쌓는다
         ordered.insert(0, t) if i % 2 else ordered.append(t)
     idx = {id(t): i for i, t in enumerate(terms)}   # 모달 자료(_kw_modal)의 순번
+    urgent = [u for u, _ in _urgent_terms(data)]
+    is_urgent = lambda term: any(term in u or u in term for u in urgent)
     return '<p class="cloud">%s</p>' % "".join(
         '<span class="%s" style="font-size:%.1fpx" title="%d건, 감성 %s. 눌러서 글 목록 보기" '
         'role="button" tabindex="0" data-k="%s|%d">%s</span>' % (
             _cloud_class(t["avg_sentiment"]),
             12 + 16 * (t["count"] - lo) / max(1, hi - lo), t["count"],
             _num(t["avg_sentiment"], 2, plus=True), data["source"], idx[id(t)],
-            _esc(t["term"]))
+            _esc(t["term"]) + ('<sup class="nmark" title="임계를 넘어 급등">N</sup>'
+                               if is_urgent(t["term"]) else ""))
         for t in ordered)
 
 
@@ -1531,6 +1575,19 @@ ul,ol{list-style:none;}
 .gscale .g0.on{background:var(--neg);} .gscale .g1.on{background:var(--neg-m);}
 .gscale .g2.on{background:var(--neu);} .gscale .g3.on{background:var(--pos-m);}
 .gscale .g4.on{background:var(--pos);}
+.urgent{margin:0 0 10px;padding:6px 10px;border-left:4px solid var(--neg);
+  background:color-mix(in srgb,var(--neg) 14%,transparent);}
+.urgent-tag{background:var(--neg);color:#fff;padding:1px 6px;border-radius:3px;margin-right:6px;}
+.nmark{color:var(--gain);font-size:.62em;font-weight:800;margin-left:1px;}
+.dirstrip{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;list-style:none;
+  padding:0;margin:10px 0 6px;}
+.dc{padding:6px 3px;text-align:center;color:#fff;min-width:0;font-size:11px;}
+.dc-h,.dc-g,.dc-k{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.dc-g{font-weight:700;} .dc-k{font-size:10.5px;opacity:.92;}
+.dc.g0,.sw.dcg.g0{background:var(--neg);} .dc.g1,.sw.dcg.g1{background:var(--neg-m);}
+.dc.g2,.sw.dcg.g2{background:var(--neu);} .dc.g3,.sw.dcg.g3{background:var(--pos-m);}
+.dc.g4,.sw.dcg.g4{background:var(--pos);} .dc.gx{background:var(--neu-m);opacity:.6;}
+.dirlegend{display:flex;flex-wrap:wrap;gap:4px 12px;list-style:none;padding:0;}
 .evid{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px;margin:0;}
 .evid dt{font-size:11px;color:var(--fg3);} .evid dd{margin:2px 0 0;font-size:14px;font-weight:600;}
 .cloud{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;

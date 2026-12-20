@@ -83,6 +83,9 @@
     "top_keywords": 20,
     "top_posts_per_hour": 1,
     "archive_keep": 720,
+    "urgent_z": 2.5,
+    "block_hours": 3,
+    "block_keywords": 2,
     "cloud_stopwords": ["로아", "로스트아크", "로스트 아크"],
     "focus_topics": [
       {
