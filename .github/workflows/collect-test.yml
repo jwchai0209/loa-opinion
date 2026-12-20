@@ -1,0 +1,29 @@
+name: Collect Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collect-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Seoul
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install beautifulsoup4 lxml requests
+      - name: Collect inven
+        run: time python loa_opinion.py collect --hours 3
+      - name: Collect arca
+        if: always()
+        run: time python loa_opinion.py --source arca collect --hours 3
+      - name: Collect dc
+        if: always()
+        run: time python loa_opinion.py --source dc collect --hours 3
