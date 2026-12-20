@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import traceback
 import webbrowser
@@ -679,9 +678,9 @@ def do_publish(cfg, html_path: Path) -> str | None:
     r = subprocess.run([npx, "--yes", "wrangler", "pages", "deploy", str(stage),
                         "--project-name", pub["project"], "--branch", "main",
                         "--commit-dirty=true"],
+                       cwd=str(common.BASE_DIR),   # wrangler 는 cwd 의 functions/ 를 함께 올린다
                        capture_output=True, text=True, encoding="utf-8",
-                       errors="replace", timeout=300,
-                       cwd=common.BASE_DIR)  # wrangler 는 cwd 의 functions/ 를 같이 올린다
+                       errors="replace", timeout=300)
     if r.returncode:
         tail = (r.stderr or r.stdout or "").strip()[-800:]
         log.error("웹 게시 실패 (exit %d): %s", r.returncode, tail)
@@ -691,38 +690,6 @@ def do_publish(cfg, html_path: Path) -> str | None:
     url = pub.get("url") or "https://%s.pages.dev" % pub["project"]
     log.info("웹 게시 완료: %s (이번 배포 %s)", url, found[-1] if found else "URL 출력 없음")
     return url
-
-
-def do_sync_decisions(cfg) -> None:
-    """웹에서 보낸 키워드 결정을 받아 learn 으로 적용하고 적용한 id 를 서버에 회신한다.
-    실패해도 예외를 올리지 않는다 — 기존 실행을 막지 않고 로그에만 남긴다."""
-    import urllib.request
-    token = os.environ.get("LOA_SYNC_TOKEN")
-    pub = cfg.get("publish") or {}
-    base = pub.get("url") or ("https://%s.pages.dev" % pub["project"] if pub.get("project") else None)
-    if not token or not base:
-        log.info("결정 받기 건너뜀 (환경변수 LOA_SYNC_TOKEN 또는 publish 설정 없음)")
-        return
-
-    def call(method, body=None):
-        req = urllib.request.Request(
-            base.rstrip("/") + "/api/decisions", method=method,
-            data=None if body is None else json.dumps(body).encode("utf-8"),
-            headers={"x-sync-token": token, "content-type": "application/json",
-                     "user-agent": "loa-opinion-sync"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-
-    try:
-        import learn as learn_mod
-        decisions = call("GET")["decisions"]
-        if decisions:
-            log.info("웹 결정 %d건을 받았다", len(decisions))
-            ids = learn_mod.apply_decisions(cfg, decisions)
-            if ids:
-                call("PUT", {"ids": ids})
-    except Exception as e:
-        log.error("웹 결정 동기화 실패 (%s: %s). 기존 실행은 계속한다", type(e).__name__, e)
 
 
 def cmd_publish(args, cfg):
@@ -832,7 +799,8 @@ def cmd_run(args, cfg):
     start = end - timedelta(hours=hours)
     all_problems = []
 
-    do_sync_decisions(cfg)
+    _sync_decisions(cfg)   # 웹에서 보낸 키워드 결정을 먼저 적용한다. 실패해도 계속한다
+
     for src in reversed(common.SOURCES):   # 인벤을 마지막에: 리포트 결과를 인벤 run 에 적는다
         problems = []
         with store.connect(common.db_path(cfg, src)) as conn:
@@ -870,6 +838,23 @@ def cmd_run(args, cfg):
     else:
         log.info("run 요약: 상태 ok, 문제 없음")
         print("run 완료: 정상")
+    return 0
+
+
+def _sync_decisions(cfg) -> None:
+    try:
+        import decisions
+        res = decisions.sync(cfg)
+        if res["fetched"]:
+            log.info("웹 결정 동기화: %s", res)
+    except Exception:
+        log.error("웹 결정 동기화가 실패했다. 기존 실행은 계속한다", exc_info=True)
+
+
+def cmd_sync_decisions(args, cfg):
+    import decisions
+    res = decisions.sync(cfg)
+    print("결정 동기화: 받음 %(fetched)d, 적용 %(applied)d, 실패 %(failed)d, 중복 %(skipped)d, 회신 %(acked)d" % res)
     return 0
 
 
@@ -1208,6 +1193,9 @@ def build_parser() -> argparse.ArgumentParser:
     mt = sub.add_parser("make-task-xml", help="작업 스케줄러 XML 생성")
     mt.add_argument("--out")
     mt.set_defaults(func=cmd_make_task_xml)
+
+    sd = sub.add_parser("sync-decisions", help="웹에서 보낸 키워드 결정을 받아 적용")
+    sd.set_defaults(func=cmd_sync_decisions)
 
     pb = sub.add_parser("publish", help="latest.html 을 Cloudflare Pages 에 게시")
     pb.set_defaults(func=cmd_publish)

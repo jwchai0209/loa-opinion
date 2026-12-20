@@ -99,9 +99,8 @@ def load_keyword_groups() -> tuple:
     """(집계용 그룹, 승인대기 목록). terms 만 집계에 쓴다."""
     data = load_json(KEYWORDS_PATH, "keywords.json")
     groups = []
-    pending = {"candidates": [], "discovered": data.get("discovered") or [], "active": []}
+    pending = {"candidates": [], "discovered": data.get("discovered") or []}
     for g in data["groups"]:
-        pending["active"] += [{"group": g["id"], "term": t} for t in g.get("terms") or [] if t]
         terms = [t for t in (g.get("terms") or []) if t]
         if not terms:
             log.warning("그룹 '%s' 에 terms 가 없다 — 집계에서 제외한다", g.get("id"))

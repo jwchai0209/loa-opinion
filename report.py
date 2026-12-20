@@ -959,17 +959,6 @@ def render_keywords(data) -> str:
             _esc(label.get(g, g)), len(terms), "".join(
                 '<tr><th scope="row">%s</th>%s</tr>' % (_esc(t), acts(t, g)) for t in terms))
         for g, terms in by_group.items())
-    act_by_group = {}
-    for a in p["active"]:
-        act_by_group.setdefault(a["group"], []).append(a["term"])
-    active = "".join(
-        '<details class="kg"><summary>%s <span class="aux tnum">%d개</span></summary><div class="tw">'
-        '<table class="kt"><tbody>%s</tbody></table></div></details>' % (
-            _esc(label.get(g, g)), len(terms), "".join(
-                '<tr><th scope="row">%s</th><td class="acts"><button type="button" data-term="%s" '
-                'class="cp del" data-act="remove">제거</button></td></tr>' % (_esc(t), _esc(t))
-                for t in terms))
-        for g, terms in act_by_group.items())
     disc = sorted(p["discovered"], key=lambda d: -(d.get("n") or 0))
     drows = "".join(
         '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum %s">%s</td>'
@@ -979,8 +968,20 @@ def render_keywords(data) -> str:
             acts(d.get("term") or ""))
         for d in disc)
     howto = ('그룹을 고르고 <b>추가</b>(그룹 terms 로 승인), <b>이동</b>(그 그룹 후보로 옮김), '
-             '<b>삭제</b>(거절 목록에 넣어 다시 안 올라옴)를 누르면 결정이 서버에 쌓이고, '
-             '다음 로컬 실행이 시작될 때 적용된다. 승인 전에는 지표에 들어가지 않는다.')
+             '<b>삭제</b>(거절 목록에 넣어 다시 안 올라옴)를 누르면 결정이 서버에 접수된다. '
+             '처음 누를 때 비밀번호를 묻는다. 접수된 결정은 로컬 다음 실행이 시작될 때 적용되고, '
+             '이 페이지는 그 뒤 게시에서 바뀐다. 승인 전에는 지표에 들어가지 않는다.')
+    from common import KEYWORDS_PATH, load_json
+    kwdata = load_json(KEYWORDS_PATH, "keywords.json")
+    removal = ('<section class="sec"><h2>집계 중 키워드</h2>'
+               '<p class="lede">지표에 쓰이는 키워드다. <b>제거</b>는 그룹 terms 에서 뺀다.</p>%s'
+               '<p class="hint cp-out" aria-live="polite"></p></section>') % "".join(
+        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><p>%s</p></div>' % (
+            _esc(g.get("label") or g["id"]), len(g.get("terms") or []),
+            " ".join('<span class="rm-t">%s <button type="button" class="cp del" data-act="remove" '
+                     'data-term="%s">제거</button></span>' % (_esc(t), _esc(t))
+                     for t in g.get("terms") or []))
+        for g in kwdata["groups"])
     return "".join([
         "<!DOCTYPE html>",
         '<html lang="ko"><head><meta charset="utf-8">',
@@ -1004,31 +1005,28 @@ def render_keywords(data) -> str:
         '<th>처음 발견</th><th>그룹 · 작업</th></tr></thead><tbody>%s</tbody></table></div>'
         '<p class="hint cp-out" aria-live="polite"></p></section>' % (
             len(disc), drows or '<tr><td colspan="5" class="empty">없음</td></tr>'),
-        '<section class="sec"><h2>집계 중인 키워드 <span class="aux tnum">%d개</span></h2>'
-        '<p class="lede">지금 지표에 들어가는 표현이다. <b>제거</b>하면 다음 실행부터 집계에서 빠진다.</p>%s'
-        '<p class="hint cp-out" aria-live="polite"></p></section>' % (
-            len(p["active"]), active or '<p class="empty">없음</p>'),
-        "</main>", _decide_script(), "</body></html>"])
+        removal,
+        "</main>", _decision_script(), "</body></html>"])
 
 
-def _decide_script() -> str:
-    """키워드 결정을 API 로 보낸다. 비밀번호는 탭을 닫으면 사라지는 sessionStorage 에만 둔다."""
+def _decision_script() -> str:
+    """버튼 → 결정 API. 비밀번호는 탭을 닫으면 사라지는 sessionStorage 에만 둔다."""
     return (
         "<script>document.addEventListener('click',function(e){"
-        "var b=e.target.closest&&e.target.closest('.cp');if(!b)return;"
-        "var s=b.parentNode.querySelector('.grp'),o=b.closest('section').querySelector('.cp-out'),"
-        "t=b.getAttribute('data-term'),a=b.getAttribute('data-act'),pw='';"
-        "try{pw=sessionStorage.getItem('kwpw')||''}catch(x){}"
-        "if(!pw){pw=prompt('쓰기 비밀번호')||'';if(!pw)return;}"
+        "var b=e.target.closest&&e.target.closest('.cp');if(!b||!b.getAttribute('data-act'))return;"
+        "var act=b.getAttribute('data-act'),t=b.getAttribute('data-term'),"
+        "s=b.parentNode.querySelector('.grp'),g=s?s.value:'',"
+        "o=b.closest('section').querySelector('.cp-out');"
+        "var pw=sessionStorage.getItem('loa_pw');"
+        "if(!pw){pw=window.prompt('결정 전송 비밀번호');if(!pw)return;}"
         "b.disabled=true;"
-        "fetch('/api/decisions',{method:'POST',headers:{'content-type':'application/json',"
-        "'x-write-password':pw},body:JSON.stringify({kind:a,term:t,group:s?s.value:''})})"
-        ".then(function(r){return r.json().then(function(j){return[r.status,j]})})"
-        ".then(function(v){if(v[0]==201){try{sessionStorage.setItem('kwpw',pw)}catch(x){}"
-        "o.textContent='등록됨(다음 실행 때 적용): '+a+' '+t;}"
-        "else{b.disabled=false;if(v[0]==401){try{sessionStorage.removeItem('kwpw')}catch(x){}}"
-        "o.textContent='등록 실패('+v[0]+'): '+(v[1].error||'');}})"
-        ".catch(function(x){b.disabled=false;o.textContent='등록 실패: 서버에 닿지 않았다';});"
+        "fetch('/api/decisions',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Password':pw},"
+        "body:JSON.stringify({kind:act,term:t,group:g})}).then(function(r){"
+        "if(r.status===401){sessionStorage.removeItem('loa_pw');throw new Error('비밀번호가 틀렸다');}"
+        "if(!r.ok)throw new Error('서버 오류 '+r.status);"
+        "sessionStorage.setItem('loa_pw',pw);"
+        "o.textContent='접수됨: '+t+' ('+act+'). 로컬 다음 실행 때 적용된다.';"
+        "}).catch(function(x){o.textContent='전송 실패: '+x.message;}).then(function(){b.disabled=false;});"
         "});</script>")
 
 

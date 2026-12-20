@@ -13,7 +13,7 @@ import json
 import re
 import statistics
 
-from common import (DATA_DIR, KEYWORDS_PATH, LEXICON_PATH, REJECTED_PATH,
+from common import (KEYWORDS_PATH, LEXICON_PATH, REJECTED_PATH,
                     atomic_write_json, get_logger, load_json)
 from store import now_str
 
@@ -539,40 +539,3 @@ def reject(cfg: dict, terms: list, kind: str = "terms") -> int:
                           validator=validate_lexicon)
     log.info("거절 목록에 %d건 추가했다 (%s)", added, kind)
     return added
-
-
-APPLIED_PATH = DATA_DIR / "applied_decisions.json"
-
-
-def apply_decisions(cfg: dict, decisions: list) -> list:
-    """웹에서 온 키워드 결정을 적용한다. 이미 적용한 id 는 다시 적용하지 않는다.
-    처리를 마친 id(이전에 적용한 것 포함)를 돌려준다 — 서버 회신용.
-    적용이 거절된 결정(없는 키워드 등)도 처리로 친다: 다시 해도 결과가 같다.
-    예외가 난 결정은 기록하지 않아 다음 실행에서 다시 시도한다."""
-    try:
-        applied = load_json(APPLIED_PATH, "applied_decisions.json")
-    except FileNotFoundError:
-        applied = {"ids": []}
-    done = set(applied["ids"])
-    handlers = {
-        "add": lambda d: promote_keyword(cfg, d["term"], d["group"]),
-        "move": lambda d: move_keyword(cfg, d["term"], d["group"]),
-        "delete": lambda d: reject(cfg, [d["term"]], kind="topics") > 0,
-        "remove": lambda d: remove_keyword(cfg, d["term"]),
-    }
-    processed = []
-    for d in sorted(decisions, key=lambda x: x.get("at") or ""):
-        if d["id"] not in done:
-            try:
-                ok = handlers[d["kind"]](d)
-            except Exception:
-                log.error("결정 %s(%s %s) 적용 중 예외 — 다음 실행에서 다시 시도한다",
-                          d.get("id"), d.get("kind"), d.get("term"), exc_info=True)
-                continue
-            log.info("결정 적용: %s %s %s → %s", d["kind"], d["term"], d.get("group") or "-",
-                     "반영" if ok else "반영할 것이 없었다")
-            done.add(d["id"])
-            applied["ids"].append(d["id"])
-            atomic_write_json(APPLIED_PATH, applied, backup_keep=cfg["learn"]["backup_keep"])
-        processed.append(d["id"])
-    return processed

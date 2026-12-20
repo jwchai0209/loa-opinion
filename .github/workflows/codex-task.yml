@@ -1,0 +1,45 @@
+name: Codex Task
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.codex_task/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  codex-task:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Codex
+        run: npm install -g @openai/codex
+      - name: Restore auth
+        env:
+          CODEX_AUTH_JSON: ${{ secrets.CODEX_AUTH_JSON }}
+        run: |
+          mkdir -p "$HOME/.codex"
+          printf '%s' "$CODEX_AUTH_JSON" > "$HOME/.codex/auth.json"
+          chmod 600 "$HOME/.codex/auth.json"
+      - name: Run task
+        run: |
+          codex exec --sandbox workspace-write "README.md를 읽어줘. .codex_task 폴더에서 git 기록상 가장 최근에 추가된 작업 md를 찾아 그 작업을 진행해줘. 작업이 끝나면 보고서를 .report 폴더에 써줘. 커밋과 푸시는 하지 마. 커밋과 푸시는 워크플로가 한다. 비밀값은 코드와 보고서에 넣지 마."
+      - name: Commit and push
+        run: |
+          git config user.name "codex"
+          git config user.email "codex@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "Codex task result"
+          git push origin HEAD:main
