@@ -1,0 +1,31 @@
+name: Claude Task
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.claude_task/*.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  claude-task:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Run task
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          git config user.name "claude-code"
+          git config user.email "claude-code@users.noreply.github.com"
+          claude -p "README.md를 읽어줘. .claude_task 폴더에서 git 기록상 가장 최근에 추가된 작업 md를 찾아 그 작업을 진행해줘. 작업이 끝나면 보고서를 .report 폴더에 쓰고, 코드와 보고서를 커밋하고 main에 푸시해줘. 배포는 직접 하지 마. 비밀값은 코드와 보고서에 넣지 마." --allowedTools "Bash,Read,Write,Edit,Glob,Grep"
