@@ -15,7 +15,7 @@ name: Hourly Run
 
 on:
   schedule:
-    - cron: '5 * * * *'   # UTC 기준 매시 5분. 분은 한국 시간과 같다. GitHub 사정으로 수 분~수십 분 늦을 수 있다
+    - cron: '7 * * * *'   # UTC 기준 매시 7분. 분은 한국 시간과 같다. GitHub 사정으로 수 분~수십 분 늦을 수 있다
   workflow_dispatch:
     inputs:
       publish:
