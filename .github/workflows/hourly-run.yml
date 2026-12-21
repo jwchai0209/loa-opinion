@@ -13,15 +13,19 @@
 
 name: Hourly Run
 
+# 정시 실행은 Cloudflare Worker(workers/hourly-dispatch)가 매시 7분에 workflow_dispatch 로 부른다.
+# GitHub schedule 은 이 저장소에서 한 번도 시작되지 않아 뺐다. 다시 넣으면 Worker 와 겹쳐 한 시간에 두 번 돈다.
 on:
-  schedule:
-    - cron: '7 * * * *'   # UTC 기준 매시 7분. 분은 한국 시간과 같다. GitHub 사정으로 수 분~수십 분 늦을 수 있다
   workflow_dispatch:
     inputs:
       publish:
         description: '웹에 게시한다 (수동 실행 기본은 게시하지 않음)'
         type: boolean
         default: false
+      source:
+        description: '부른 곳 (cron 은 Worker 정시 호출. 사람은 manual 그대로 둔다)'
+        type: string
+        default: manual
 
 # 로컬 IgnoreNew 대응: 앞 실행이 끝나기 전에는 새 실행을 시작하지 않는다.
 # 대기열은 하나만 남고 더 쌓인 대기는 GitHub 이 취소한다.
@@ -46,7 +50,8 @@ env:
 
 jobs:
   run:
-    if: github.event_name == 'workflow_dispatch' || vars.LOA_HOURLY_ENABLED == 'true'
+    # Worker 정시 호출(source=cron)은 LOA_HOURLY_ENABLED=true 일 때만 돈다. 사람의 수동 실행은 늘 돈다
+    if: inputs.source != 'cron' || vars.LOA_HOURLY_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
