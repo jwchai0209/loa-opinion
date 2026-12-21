@@ -553,9 +553,11 @@ def _summary_facts(data):
             seen[k] = len(refs)
         return "[글%d] " % seen[k]
     f = lambda v: "-" if v is None else "%+.2f" % v
-    where = {"inven": "인벤 로아 자유게시판", "arca": "아카라이브 로아 채널",
-             "dc": "디시 로아 갤러리",
-             "all": "인벤 자유게시판, 아카라이브 로아 채널, 디시 로아 갤러리 합산"}.get(data.get("source"), "")
+    names = {"inven": "인벤 로아 자유게시판", "arca": "아카라이브 로아 채널",
+             "dc": "디시 로아 갤러리"}
+    merged = {**names, "inven": "인벤 자유게시판"}
+    where = {**names, "all": ", ".join(merged[s] for s in common.SOURCES) + " 합산"}.get(
+        data.get("source"), "")
     lines = ["대상: " + where,
              "구간: %s ~ %s, 글 %d건, 댓글 %d건" % (
                  data["range"]["start"], data["range"]["end"], tot["posts"], tot["comments"]),
@@ -642,7 +644,7 @@ SUMMARY_CACHE = common.DATA_DIR / "summary_cache.json"
 
 
 def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
-    """소스별 분석 + 두 DB 를 합친 '전체' 분석을 한 리포트로 그린다."""
+    """소스별 분석 + 켜진 소스의 DB 를 합친 '전체' 분석을 한 리포트로 그린다."""
     import report as report_mod
 
     datas, recent = {}, {}   # recent: 헤드라인 전용 최근 3시간 분석
@@ -675,13 +677,17 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
         d["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
         d["mask_authors"] = mask_authors
         hit = cache.get(src)
-        if hit and hit.get("slot") == slot and hit.get("engine") == "llm":
+        # '전체'는 합친 소스가 달라졌으면 다시 쓴다 (꺼진 소스의 글이 헤드라인에 남지 않게)
+        same = src != "all" or (hit or {}).get("sources") == list(common.SOURCES)
+        if hit and same and hit.get("slot") == slot and hit.get("engine") == "llm":
             d["summary"] = hit
             log.info("%s 헤드라인: %s 칸에 쓴 것을 다시 쓴다", src, slot)
             continue
         r = recent[src]
         r["current"] = d["current"]   # 직전 3시간 대비는 긴 구간 분석에만 있다
         d["summary"] = {**_summarize(r, cfg), "slot": slot}
+        if src == "all":
+            d["summary"]["sources"] = list(common.SOURCES)
         cache[src] = d["summary"]
     try:
         SUMMARY_CACHE.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
@@ -1159,8 +1165,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="loa_opinion",
         description="로스트아크 인벤 자유게시판 여론 분석")
     p.add_argument("--verbose", action="store_true", help="DEBUG 로그까지 출력")
-    p.add_argument("--source", choices=common.SOURCES, default="inven",
-                   help="collect/analyze/status 대상 (run/report 는 전 소스)")
+    p.add_argument("--source", choices=common.ALL_SOURCES, default="inven",
+                   help="collect/analyze/status 대상 (run/report 는 켜진 소스 전부)")
     sub = p.add_subparsers(dest="command", required=True)
 
     def add_period(sp):
@@ -1267,6 +1273,9 @@ def main(argv=None) -> int:
         cfg = common.load_config()
     except Exception:
         log.error("설정을 읽을 수 없어 시작할 수 없다", exc_info=True)
+        return 2
+    if args.source not in common.SOURCES:
+        log.error("%s 소스는 꺼져 있다 (config.json 의 sources.%s.enabled)", args.source, args.source)
         return 2
 
     # run 은 스케줄러가 실패를 누적하지 않도록 항상 0 으로 끝낸다.

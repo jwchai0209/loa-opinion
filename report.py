@@ -15,7 +15,7 @@ import re
 from datetime import timedelta
 from pathlib import Path
 
-from common import BASE_DIR, get_logger, parse_ts
+from common import BASE_DIR, SOURCES, get_logger, parse_ts
 
 log = get_logger("report")
 
@@ -26,8 +26,10 @@ BUDGET = {"keywords": 14, "spikes": 10, "pending": 12, "authors": 12,
           "bursts": 8, "posts": 14, "repeaters": 8}
 
 
-COLS3 = (("all", "전체"), ("inven", "인벤"), ("dc", "디시"), ("arca", "아카"))
-COLS2 = COLS3[1:]
+# 열 순서와 이름. 열은 켜진 소스에서만 만든다
+SITE_COLS = (("inven", "인벤"), ("dc", "디시"), ("arca", "아카"))
+COLS2 = tuple(c for c in SITE_COLS if c[0] in SOURCES)
+COLS3 = (("all", "전체"),) + COLS2
 
 
 def render(datas: dict, cfg: dict) -> str:
@@ -231,7 +233,7 @@ def _header(datas: dict, engine_mode: str, engine_note) -> str:
         '<header class="field">'
         '<div class="wrap head">'
         '<div class="head-id">'
-        '<h1>로아 커뮤니티 여론 (인벤, 디시, 아카)</h1>'
+        '<h1>로아 커뮤니티 여론 (%s)</h1>'
         '<p class="period tnum">%s → %s</p>'
         '<p class="meta">생성 %s, 글 <span class="tnum">%s</span> (%s)'
         ', 댓글 <span class="tnum">%s</span>'
@@ -240,6 +242,7 @@ def _header(datas: dict, engine_mode: str, engine_note) -> str:
         "</div>"
         '<dl class="quality">%s</dl>'
         "</div></header>" % (
+            ", ".join(lab for _, lab in COLS2),
             _esc(rng["start"]), _esc(rng["end"]), _esc(data["generated_at"]),
             _esc(tot["posts"]), _esc(per_src), _esc(tot["comments"]),
             _num(tot["posts_per_hour"], 0), degraded, _esc(engine_mode), note,
@@ -494,7 +497,7 @@ def _grade_class(grade: str) -> str:
 # ------------------------------- 시그니처 동작: 시간대별 개표 추이판
 
 def _section_trend(datas, buckets) -> str:
-    """시간마다 사이트별(인벤, 아카, 디시) 막대를 나란히 쌓고, 여론 지수 선은 소스마다 따로."""
+    """시간마다 사이트별 막대를 나란히 쌓고, 여론 지수 선은 소스마다 따로."""
     buckets = buckets[-12:]   # 차트는 현재 기준 12시간, 48시간 수치는 아래 상세표로
     srcs = [(k, lab, datas[k]["hourly"]) for k, lab in COLS2 if k in datas]
     if not buckets or not srcs:
@@ -575,7 +578,8 @@ def _section_trend(datas, buckets) -> str:
               '<li><i class="sw gain"></i>글 수 증가 (앞 시간 대비)</li>')
     legend += "".join('<li><i class="sw idx i-%s"></i>%s 여론 지수</li>' % (key, lab)
                       for key, lab, _ in srcs if len(pts[key]) >= 2)
-    lede = ("시간마다 사이트별 막대가 나란히 선다: 인은 인벤, 디는 디시, 아는 아카의 글 수다. "
+    keys = {"inven": "인은 인벤", "dc": "디는 디시", "arca": "아는 아카"}
+    lede = ("시간마다 사이트별 막대가 나란히 선다: %s의 글 수다. " % ", ".join(keys[k] for k, _ in COLS2) +
             "색은 긍정, 중립, 부정이고 위 숫자는 그 시간 합계다. 막대가 높을수록 글이 활발했다. "
             "선은 사이트별 여론 지수(분위기)로, 글 수와 무관하게 가운데 0선 위면 긍정 우세, "
             "아래면 부정 우세다. 막대 꼭대기의 밝은 선은 앞 시간보다 글이 늘어난 시각이다.")
@@ -907,13 +911,19 @@ def _section_query(d) -> str:
         '<button type="submit" class="cp">추가</button></form>'
         '<div class="kq-out" aria-live="polite"></div>'
         '<script type="application/json" id="kq-data">%s</script>%s</section>' % (
-            _esc(d["range"]["start"][:13]), _esc(d["range"]["end"][:13]), data, KQ_SCRIPT))
+            _esc(d["range"]["start"][:13]), _esc(d["range"]["end"][:13]), data,
+            KQ_SCRIPT.replace("__SITE_NAMES__", _js_names(COLS2))))
+
+
+def _js_names(cols) -> str:
+    """소스 키 → 이름의 JS 객체 리터럴."""
+    return "{%s}" % ",".join("%s:'%s'" % c for c in cols)
 
 
 KQ_SCRIPT = r"""<script>(function(){
 var D=JSON.parse(document.getElementById('kq-data').textContent),K='loa-kq',
 f=document.querySelector('.kq-f'),inp=f.querySelector('.kq-in'),out=document.querySelector('.kq-out'),
-SL={inven:'인벤',dc:'디시',arca:'아카'};
+SL=__SITE_NAMES__;
 function load(){try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return[]}}
 function save(a){try{localStorage.setItem(K,JSON.stringify(a))}catch(e){}}
 var Q=load();
@@ -1262,7 +1272,7 @@ def _kw_modal(datas) -> str:
         "L.p.forEach(function(pk){var p=D.posts[pk],li=document.createElement('li'),"
         "a=document.createElement('a'),m=document.createElement('span');"
         "a.href=p[3];a.target='_blank';a.rel='noopener';a.textContent=p[0];"
-        "m.className='aux tnum';m.textContent=({arca:'아카',dc:'디시'}[pk.split(':')[0]]||'인벤')+', '+p[4]+', 추천 '+p[1]+', 댓글 '+p[2]+(p[5]?', '+p[5]:'');"
+        "m.className='aux tnum';m.textContent=(" + _js_names(COLS2) + "[pk.split(':')[0]]||'인벤')+', '+p[4]+', 추천 '+p[1]+', 댓글 '+p[2]+(p[5]?', '+p[5]:'');"
         "li.appendChild(a);li.appendChild(m);ol.appendChild(li);});"
         "g.showModal();}"
         "document.addEventListener('click',function(e){var t=e.target.closest('.cloud [data-k]');"

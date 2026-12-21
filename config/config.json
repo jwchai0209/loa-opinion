@@ -7,13 +7,13 @@
     "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
   },
   "sources": {
-    "inven": {"label": "인벤", "db": "loa.db",
+    "inven": {"label": "인벤", "db": "loa.db", "enabled": true,
               "post_url": "https://www.inven.co.kr/board/lostark/6271/{uid}"},
-    "arca": {"label": "아카", "db": "arca.db",
+    "arca": {"label": "아카", "db": "arca.db", "enabled": false,
              "post_url": "https://arca.live/b/lostark/{uid}",
              "list_url": "https://arca.live/b/lostark",
              "delay": 1.0, "max_pages": 100, "body": "all"},
-    "dc": {"label": "디시", "db": "dc.db", "gall_id": "lostark",
+    "dc": {"label": "디시", "db": "dc.db", "enabled": true, "gall_id": "lostark",
            "post_url": "https://gall.dcinside.com/board/view/?id=lostark&no={uid}",
            "list_url": "https://gall.dcinside.com/board/lists/?id=lostark",
            "delay": 1.0, "max_pages": 100, "body": "all"}

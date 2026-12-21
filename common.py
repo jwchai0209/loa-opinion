@@ -26,7 +26,17 @@ FAILED_LLM_DIR = LOGS_DIR / "failed_llm"
 BACKUP_DIR = CONFIG_DIR / "backups"
 
 DB_PATH = DATA_DIR / "loa.db"
-SOURCES = ("inven", "arca", "dc")
+ALL_SOURCES = ("inven", "arca", "dc")
+
+
+def _enabled_sources() -> tuple:
+    """config.sources.<이름>.enabled 가 false 인 소스는 뺀다. 값이 없으면 켜진 것이다."""
+    with open(BASE_DIR / "config" / "config.json", encoding="utf-8") as f:
+        sources = json.load(f)["sources"]
+    return tuple(s for s in ALL_SOURCES if sources[s].get("enabled", True))
+
+
+SOURCES = _enabled_sources()   # 켜진 소스만
 
 
 def db_path(cfg: dict, source: str) -> Path:
