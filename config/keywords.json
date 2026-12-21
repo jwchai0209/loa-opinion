@@ -827,12 +827,6 @@
       "first_seen": "2026-11-08 14:18:52"
     },
     {
-      "term": "e스포츠",
-      "n": 23,
-      "avg_sentiment": -0.009,
-      "first_seen": "2026-11-07 12:23:03"
-    },
-    {
       "term": "버거",
       "n": 23,
       "avg_sentiment": -0.0,
@@ -1575,6 +1569,12 @@
       "n": 14,
       "avg_sentiment": 0.036,
       "first_seen": "2026-12-18 08:24:59"
+    },
+    {
+      "term": "e스포츠",
+      "n": 10,
+      "avg_sentiment": -0.08,
+      "first_seen": "2026-11-07 12:23:03"
     }
   ],
   "history": [
