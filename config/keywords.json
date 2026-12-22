@@ -988,6 +988,12 @@
       "first_seen": "2026-11-07 16:11:41"
     },
     {
+      "term": "고수",
+      "n": 22,
+      "avg_sentiment": 0.105,
+      "first_seen": "2026-11-07 18:22:02"
+    },
+    {
       "term": "UI",
       "n": 21,
       "avg_sentiment": -0.052,
@@ -1580,12 +1586,6 @@
       "n": 14,
       "avg_sentiment": 0.0,
       "first_seen": "2026-12-12 17:40:01"
-    },
-    {
-      "term": "곰캐",
-      "n": 14,
-      "avg_sentiment": 0.057,
-      "first_seen": "2026-12-22 16:27:09"
     }
   ],
   "history": [
