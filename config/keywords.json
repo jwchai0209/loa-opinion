@@ -895,6 +895,12 @@
       "first_seen": "2026-11-15 05:12:19"
     },
     {
+      "term": "수리",
+      "n": 23,
+      "avg_sentiment": -0.057,
+      "first_seen": "2026-11-13 21:21:23"
+    },
+    {
       "term": "쵸비",
       "n": 22,
       "avg_sentiment": -0.027,
@@ -1577,12 +1583,6 @@
       "n": 17,
       "avg_sentiment": 0.0,
       "first_seen": "2026-12-03 09:10:21"
-    },
-    {
-      "term": "8렙",
-      "n": 16,
-      "avg_sentiment": 0.013,
-      "first_seen": "2026-11-07 11:21:32"
     }
   ],
   "history": [
