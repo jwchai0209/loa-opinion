@@ -1,5 +1,8 @@
 // 결정 API 공용 도우미. 비밀값은 Cloudflare 비밀값(env)에서만 읽는다.
-export const KINDS = ["add", "move", "delete", "remove"];
+export const KINDS = ["add", "move", "delete", "remove", "group_add", "group_rename", "group_delete"];
+// 그룹 결정은 term 자리에 그룹 이름을, group 자리에 그룹 id 를 싣는다
+export const GROUP_KINDS = ["group_add", "group_rename", "group_delete"];
+export const GROUP_LABEL_MAX = 20;
 export const PREFIX = "pending:";
 
 export function json(body, status = 200) {

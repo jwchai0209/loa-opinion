@@ -1037,6 +1037,28 @@ def render_keywords(data) -> str:
              '접수된 결정은 매시 7분 정시 실행 때 적용되고, 이 페이지는 그 뒤 게시에서 바뀐다. '
              '승인 전에는 지표에 들어가지 않는다. 언급은 최근 24시간 글 중 제목과 본문 앞부분에 '
              '그 말이 든 글 수다.')
+    ncand = {g: len(ts) for g, ts in by_group.items()}
+    glabels = [str(g.get("label") or g["id"]) for g, _ in active]
+    grows = "".join(
+        '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum">%d</td>'
+        '<td class="acts"><input class="gname" type="text" maxlength="20" value="%s" aria-label="%s 새 이름">'
+        '<button type="button" class="cp" data-act="group_rename" data-group="%s" data-label="%s">이름 바꾸기</button>'
+        '<button type="button" class="cp del" data-act="group_delete" data-group="%s" data-label="%s" data-n="%d">그룹 삭제</button>'
+        '<span class="rs" aria-live="polite"></span></td></tr>' % (
+            _esc(lbl), len(ts), ncand.get(g["id"], 0), _esc(lbl), _esc(lbl),
+            _esc(g["id"]), _esc(lbl), _esc(g["id"]), _esc(lbl), len(ts))
+        for (g, ts), lbl in zip(active, glabels))
+    gmanage = (
+        '<section class="sec" id="groups" data-labels="%s"><h2>그룹 관리 <span class="aux tnum">%d개</span></h2>'
+        '<p class="lede">그룹(카테고리)을 추가하고, 이름을 바꾸거나 지운다. 이름을 바꿔도 그룹 안 키워드와 지표는 '
+        '이어진다. 그룹을 지우면 그 그룹의 집계 키워드는 집계에서 빠지고, 그 키워드와 후보는 신규 발견으로 돌아가 '
+        '다른 그룹에 다시 넣을 수 있다. 마지막 남은 그룹은 지울 수 없다. 적용은 매시 7분 정시 실행 때다.</p>'
+        '<p class="gadd"><input class="gname" type="text" maxlength="20" placeholder="새 그룹 이름 (20자까지)" '
+        'aria-label="새 그룹 이름"><button type="button" class="cp" data-act="group_add">그룹 추가</button>'
+        '<span class="rs" aria-live="polite"></span></p>'
+        '<div class="ktw"><table class="kt"><thead><tr><th>그룹</th><th>집계</th><th>후보</th><th>작업</th></tr>'
+        '</thead><tbody>%s</tbody></table></div></section>') % (
+        _esc(json.dumps(glabels, ensure_ascii=False)), len(active), grows)
     gate = ('<section class="gate" id="gate" aria-label="비밀번호 확인">'
             '<form id="gate-f" autocomplete="off"><label for="gate-pw">결정 전송 비밀번호</label> '
             '<input id="gate-pw" type="password" autocomplete="current-password" required> '
@@ -1055,7 +1077,7 @@ def render_keywords(data) -> str:
         '<h1>키워드 대시보드</h1>',
         '<p class="lede">학습 루프가 올린 승인 대기 키워드다. 생성 %s. %s</p>' % (
             _esc(data.get("generated_at") or ""), howto),
-        gate,
+        gate, gmanage,
         '<section class="sec"><h2>그룹 후보 내 키워드 <span class="aux tnum">%d개</span></h2>'
         '<p class="lede">기존 그룹에 넣자고 올라온 표현이다. 그룹별로 묶고 언급이 많은 순으로 놓았다.</p>%s'
         '</section>' % (len(p["candidates"]), cand or '<p class="empty">없음</p>'),
@@ -1081,6 +1103,8 @@ KW_CSS = (
     ".rs{margin-left:6px;font-size:12px;color:var(--fg2);}"
     ".sent .rs{color:var(--fg);font-weight:600;}.sent .cp{opacity:.4;}"
     ".rm-t{display:inline-block;margin:0 6px 6px 0;}"
+    ".gname{font:inherit;padding:4px 7px;width:11em;margin-right:4px;}"
+    ".gadd{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}"
     ".gate{margin:14px 0 18px;padding:12px 14px;border:1px solid var(--seam);background:var(--panel);}"
     ".gate form{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:0;}"
     ".gate input{font:inherit;padding:5px 8px;min-width:12em;}"
@@ -1099,14 +1123,18 @@ var stat=document.getElementById('kwstat'),gate=document.getElementById('gate'),
 gf=document.getElementById('gate-f'),pw=document.getElementById('gate-pw'),
 ok=document.getElementById('gate-ok'),gm=document.getElementById('gate-msg'),
 out=document.getElementById('gate-out'),unlocked=false,busy=false,
-NAMES={add:'추가',move:'이동','delete':'삭제',remove:'제거'};
+NAMES={add:'추가',move:'이동','delete':'삭제',remove:'제거',
+group_add:'그룹 추가',group_rename:'그룹 이름 바꾸기',group_delete:'그룹 삭제'},
+GL=(function(){var el=document.getElementById('groups');try{return JSON.parse(el.getAttribute('data-labels'))||[];}catch(x){return [];}})();
+function norm(v){return (v||'').replace(/\s+/g,' ').replace(/^ | $/g,'');}
+function taken(v,except){var k=v.toLowerCase();for(var i=0;i<GL.length;i++){if(GL[i].toLowerCase()===k&&GL[i]!==except)return true;}return false;}
 function say(msg,kind){stat.hidden=false;stat.textContent=msg;stat.className='kwstat'+(kind?' '+kind:'');}
 function lock(open,msg){unlocked=open;gf.hidden=open;ok.hidden=!open;gm.textContent=msg||'';
 document.body.className=open?'':'locked';}
 function up(el,sel){while(el&&el.nodeType===1){var m=el.matches||el.webkitMatchesSelector||el.msMatchesSelector;
 if(m&&m.call(el,sel))return el;el=el.parentNode;}return null;}
 function toGate(){if(gate.scrollIntoView)gate.scrollIntoView();if(pw&&!pw.hidden)pw.focus();}
-function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp');for(var i=0;i<bs.length;i++)bs[i].disabled=dis;}
+function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp,input.gname');for(var i=0;i<bs.length;i++)bs[i].disabled=dis;}
 window.addEventListener('error',function(ev){say('스크립트 오류: '+ev.message+'. 새로고침 뒤에도 같으면 알려 주세요.','err');});
 if(!window.fetch){lock(false,'이 브라우저는 결정 전송을 지원하지 않는다.');
 say('이 브라우저는 결정 전송을 지원하지 않는다. 휴대폰 기본 브라우저(Chrome, Safari)로 연다.','err');return;}
@@ -1133,12 +1161,28 @@ var b=up(e.target,'button.cp');if(!b||!b.getAttribute('data-act'))return;
 var act=b.getAttribute('data-act'),t=b.getAttribute('data-term'),cell=b.parentNode,
 s=cell.querySelector('.grp'),g=s?s.value:'',rs=cell.querySelector('.rs');
 if(!unlocked){say('먼저 페이지 위에서 비밀번호를 확인한다.','err');toGate();return;}
+var isG=act.indexOf('group_')===0,cur=b.getAttribute('data-label')||'',what='"'+t+'" ';
+if(isG){var inp=cell.querySelector('input.gname'),v=inp?norm(inp.value):'';g=b.getAttribute('data-group')||'';
+if(act==='group_add'||act==='group_rename'){
+if(!v){say('그룹 이름을 입력한다.','err');inp.focus();return;}
+if(v.length>20){say('그룹 이름은 20자까지다. 지금 '+v.length+'자다.','err');inp.focus();return;}
+if(act==='group_rename'&&v===cur){say('지금 이름과 같다. 새 이름을 입력한 뒤 누른다.','err');inp.focus();return;}
+if(taken(v,act==='group_rename'?cur:null)){say('같은 이름의 그룹 "'+v+'" 이 이미 있다. 다른 이름을 쓴다.','err');inp.focus();return;}
+t=v;what=act==='group_add'?'그룹 "'+v+'" ':'그룹 "'+cur+'" → "'+v+'" ';}
+else{if(b.getAttribute('data-armed')!=='1'){b.setAttribute('data-armed','1');b.textContent='한 번 더 눌러 삭제';
+say('그룹 "'+cur+'" 을 지우려면 8초 안에 한 번 더 누른다. 집계 키워드 '+(b.getAttribute('data-n')||0)+'개가 집계에서 빠지고, 그 키워드와 후보는 신규 발견으로 돌아간다.','err');
+setTimeout(function(){if(b.getAttribute('data-armed')==='1'){b.removeAttribute('data-armed');b.textContent='그룹 삭제';
+say('그룹 "'+cur+'" 삭제를 보내지 않았다 (두 번째 누름이 없었다).','');}},8000);return;}
+b.removeAttribute('data-armed');b.textContent='그룹 삭제';t=cur;what='그룹 "'+cur+'" ';}}
 if(act==='move'&&s&&g===s.getAttribute('data-cur')){say('"'+t+'" 은 이미 이 그룹 후보다. 옮길 그룹을 고른 뒤 이동을 누른다.','err');s.focus();return;}
 if(busy){say('앞 결정을 보내는 중이다. 끝난 뒤 다시 누른다.','err');return;}
-busy=true;setBtns(cell,true);say('"'+t+'" '+NAMES[act]+' 결정을 보내는 중이다.','');
+busy=true;setBtns(cell,true);say(what+NAMES[act]+' 결정을 보내는 중이다.','');
 api('POST','/api/decisions',{kind:act,term:t,group:g}).then(function(r){
 if(r.status===201){var gl=(s&&(act==='add'||act==='move'))?' → '+s.options[s.selectedIndex].text:'';
-say('접수됨: "'+t+'" '+NAMES[act]+gl+'. 매시 7분 정시 실행 때 적용되고, 그 뒤 게시에서 이 페이지가 바뀐다.','ok');
+say('접수됨: '+(isG?what:'"'+t+'" ')+NAMES[act]+gl+'. 매시 7분 정시 실행 때 적용되고, 그 뒤 게시에서 이 페이지가 바뀐다.','ok');
+if(act==='group_add'){GL.push(t);cell.querySelector('input.gname').value='';setBtns(cell,false);
+if(rs)rs.textContent='접수됨: '+t;return;}
+if(act==='group_rename'){GL.push(t);}
 if(rs)rs.textContent='접수됨 ('+NAMES[act]+')';cell.className+=' sent';return;}
 setBtns(cell,false);
 if(r.status===401){lock(false,'비밀번호 확인이 풀렸다. 다시 확인한다.');say('보내지 못했다: 비밀번호 확인이 풀렸다. 위에서 다시 확인한다.','err');toGate();return;}

@@ -501,6 +501,118 @@ def remove_keyword(cfg: dict, term: str) -> bool:
     return True
 
 
+# ---------------------------------------------------------------- 그룹(카테고리) 관리
+# 그룹 이벤트는 history(키워드 단위, 리포트의 신규/삭제 표가 읽는다)와 섞지 않고
+# group_history 에 따로 남긴다.
+
+GROUP_LABEL_MAX = 20
+
+
+def _record_group_history(keywords: dict, group_id: str, action: str, **extra) -> None:
+    keywords.setdefault("group_history", []).append(
+        {"group": group_id, "action": action, "at": now_str()[:16], **extra})
+
+
+def _label_taken(keywords: dict, label: str, except_id: str | None = None) -> dict | None:
+    key = label.strip().casefold()
+    return next((g for g in keywords["groups"] if g["id"] != except_id
+                 and str(g.get("label") or g["id"]).strip().casefold() == key), None)
+
+
+def _clean_label(label: str) -> str:
+    return " ".join((label or "").split())
+
+
+def add_group(cfg: dict, label: str) -> bool:
+    """빈 그룹을 만든다. id 는 자동으로 만든다 (g + 시각). 같은 이름이 있으면 실패."""
+    label = _clean_label(label)
+    if not label or len(label) > GROUP_LABEL_MAX:
+        log.error("그룹 이름은 1~%d자다: %r", GROUP_LABEL_MAX, label)
+        return False
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    dup = _label_taken(keywords, label)
+    if dup is not None:
+        log.error("같은 이름의 그룹이 이미 있다: '%s' (id %s)", label, dup["id"])
+        return False
+    ids = {g["id"] for g in keywords["groups"]}
+    base = "g" + now_str()[:16].replace("-", "").replace(":", "").replace(" ", "")
+    gid, i = base, 2
+    while gid in ids:
+        gid, i = "%s_%d" % (base, i), i + 1
+    keywords["groups"].append({"id": gid, "label": label, "terms": [], "candidates": []})
+    _record_group_history(keywords, gid, "added", label=label)
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("그룹 '%s' (id %s) 를 만들었다", label, gid)
+    return True
+
+
+def rename_group(cfg: dict, group_id: str, label: str) -> bool:
+    """그룹 이름만 바꾼다. id 와 키워드는 그대로라 지표가 이어진다."""
+    label = _clean_label(label)
+    if not label or len(label) > GROUP_LABEL_MAX:
+        log.error("그룹 이름은 1~%d자다: %r", GROUP_LABEL_MAX, label)
+        return False
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    target = next((g for g in keywords["groups"] if g["id"] == group_id), None)
+    if target is None:
+        log.error("그룹 '%s' 가 없다", group_id)
+        return False
+    old = target.get("label") or group_id
+    if old == label:
+        log.warning("그룹 %s 는 이미 이름이 '%s' 다", group_id, label)
+        return False
+    dup = _label_taken(keywords, label, except_id=group_id)
+    if dup is not None:
+        log.error("같은 이름의 그룹이 이미 있다: '%s' (id %s)", label, dup["id"])
+        return False
+    target["label"] = label
+    _record_group_history(keywords, group_id, "renamed", old=old, label=label)
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("그룹 %s 의 이름을 '%s' 에서 '%s' 로 바꿨다", group_id, old, label)
+    return True
+
+
+def delete_group(cfg: dict, group_id: str) -> bool:
+    """그룹을 지운다. 집계 중 키워드는 제거와 같이 history 에 removed 로 남기고(집계에서 빠짐),
+    그 키워드와 후보는 신규 발견(discovered)으로 돌려보내 다른 그룹에 다시 넣을 수 있게 한다.
+    마지막 남은 그룹은 지우지 않는다."""
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    target = next((g for g in keywords["groups"] if g["id"] == group_id), None)
+    if target is None:
+        log.error("그룹 '%s' 가 없다", group_id)
+        return False
+    if len(keywords["groups"]) == 1:
+        log.error("마지막 남은 그룹 '%s' 는 지울 수 없다", group_id)
+        return False
+    terms = list(target.get("terms") or [])
+    cands = list(target.get("candidates") or [])
+    keywords["groups"] = [g for g in keywords["groups"] if g["id"] != group_id]
+    for t in terms:
+        _record_history(keywords, t, group_id, "removed")
+    # 다른 그룹에 이미 있는 말은 돌려보내지 않는다
+    elsewhere = {t for g in keywords["groups"]
+                 for t in (g.get("terms") or []) + (g.get("candidates") or [])}
+    disc = keywords.setdefault("discovered", [])
+    have = {d.get("term") for d in disc if isinstance(d, dict)}
+    returned = 0
+    for t in terms + cands:
+        if t in have or t in elsewhere:
+            continue
+        disc.append({"term": t, "n": 0, "avg_sentiment": None, "first_seen": now_str(),
+                     "from_group": group_id})
+        have.add(t)
+        returned += 1
+    _record_group_history(keywords, group_id, "deleted", label=target.get("label") or group_id,
+                          terms=terms, candidates=cands)
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("그룹 '%s' (id %s) 를 지웠다. 집계 키워드 %d개 제거, 신규 발견으로 %d개 돌려보냄",
+             target.get("label") or group_id, group_id, len(terms), returned)
+    return True
+
+
 def reject(cfg: dict, terms: list, kind: str = "terms") -> int:
     """거절 목록에 넣어 다시 승격되지 않게 한다. 기존 학습 항목도 제거한다."""
     try:

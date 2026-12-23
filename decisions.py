@@ -61,6 +61,13 @@ def apply_decision(cfg: dict, d: dict) -> bool:
         return True
     if kind == "remove":
         return learn_mod.remove_keyword(cfg, term)
+    # 그룹 결정: term 자리에 그룹 이름(label)이, group 자리에 그룹 id 가 온다
+    if kind == "group_add":
+        return learn_mod.add_group(cfg, term)
+    if kind == "group_rename":
+        return learn_mod.rename_group(cfg, group, term)
+    if kind == "group_delete":
+        return learn_mod.delete_group(cfg, group)
     log.error("알 수 없는 결정 종류: %r", kind)
     return False
 
