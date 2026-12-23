@@ -1522,6 +1522,12 @@
       "first_seen": "2026-11-09 00:19:00"
     },
     {
+      "term": "극대화",
+      "n": 14,
+      "avg_sentiment": -0.086,
+      "first_seen": "2026-11-20 20:41:23"
+    },
+    {
       "term": "탁디",
       "n": 12,
       "avg_sentiment": -0.008,
@@ -1594,22 +1600,16 @@
       "first_seen": "2026-12-06 18:16:13"
     },
     {
-      "term": "설계",
-      "n": 10,
-      "avg_sentiment": -0.42,
-      "first_seen": "2026-11-06 22:42:05"
+      "term": "모바일화",
+      "n": 11,
+      "avg_sentiment": -0.636,
+      "first_seen": "2026-12-05 17:12:43"
     },
     {
-      "term": "로딩",
-      "n": 10,
-      "avg_sentiment": 0.16,
-      "first_seen": "2026-12-15 14:18:10"
-    },
-    {
-      "term": "새시즌",
-      "n": 10,
-      "avg_sentiment": 0.08,
-      "first_seen": "2026-12-17 17:24:09"
+      "term": "궁니르",
+      "n": 11,
+      "avg_sentiment": 0.009,
+      "first_seen": "2026-12-21 08:13:06"
     }
   ],
   "history": [
