@@ -969,98 +969,190 @@ def _pending_link(data) -> str:
             % (n_c, n_d))
 
 
+def _mention_counts(data, terms) -> dict:
+    """키워드마다 리포트 구간(최근 24시간) 글 중 그 말이 든 글 수. 여론조사와 같은 기준이다
+    (search_index 의 제목 + 본문 앞 150자). 뒤쪽에만 나오는 언급은 세지 못한다."""
+    texts = [r[7] for r in data.get("search_index") or []]
+    return {t: sum(1 for x in texts if t in x) for t in set(terms) if t}
+
+
 def render_keywords(data) -> str:
-    """승인 대기 키워드 대시보드 (keywords.html). 그룹 후보와 신규 발견을 전부 나열한다."""
+    """키워드 대시보드 (keywords.html). 그룹 후보, 신규 발견, 집계 중 키워드를 최근 24시간
+    언급이 많은 순으로 나열한다. 버튼은 결정 API 로 보낸다 (첫 접속 때 비밀번호 확인)."""
     p = data["pending"]
     groups = [(k, v["label"]) for k, v in data["keywords"].items() if not k.startswith("__")]
     label = dict(groups)
-    opts = "".join('<option value="%s">%s</option>' % (_esc(k), _esc(lbl)) for k, lbl in groups)
+    from common import KEYWORDS_PATH, load_json
+    kwdata = load_json(KEYWORDS_PATH, "keywords.json")
+    active = [(g, list(g.get("terms") or [])) for g in kwdata["groups"]]
+    cnt = _mention_counts(data, [c["term"] for c in p["candidates"]]
+                          + [d.get("term") for d in p["discovered"]]
+                          + [t for _, ts in active for t in ts])
+
     def acts(term, group=None):
         sel = "".join('<option value="%s"%s>%s</option>' % (
             _esc(k), " selected" if k == group else "", _esc(lbl)) for k, lbl in groups)
-        return ('<td class="acts"><select class="grp" aria-label="%s 그룹">%s</select>'
-                '<button type="button" class="cp" data-act="add">추가</button>'
-                '<button type="button" class="cp" data-act="move">이동</button>'
-                '<button type="button" class="cp del" data-act="delete">삭제</button></td>'
-                % (_esc(term), sel)).replace('class="cp', 'data-term="%s" class="cp' % _esc(term))
+        cur = ' data-cur="%s"' % _esc(group) if group else ""
+        t = _esc(term)
+        return ('<td class="acts"><select class="grp"%s aria-label="%s 그룹">%s</select>'
+                '<button type="button" class="cp" data-act="add" data-term="%s">추가</button>'
+                '<button type="button" class="cp" data-act="move" data-term="%s">이동</button>'
+                '<button type="button" class="cp del" data-act="delete" data-term="%s">삭제</button>'
+                '<span class="rs" aria-live="polite"></span></td>' % (cur, t, sel, t, t, t))
+
+    def by_count(terms):
+        return sorted(terms, key=lambda t: (-cnt.get(t, 0), t))
+
     by_group = {}
     for c in p["candidates"]:
         by_group.setdefault(c["group"], []).append(c["term"])
     cand = "".join(
-        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><div class="tw">'
-        '<table class="kt"><tbody>%s</tbody></table></div></div>' % (
+        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><div class="ktw">'
+        '<table class="kt"><thead><tr><th>키워드</th><th>언급</th><th>작업</th></tr></thead>'
+        '<tbody>%s</tbody></table></div></div>' % (
             _esc(label.get(g, g)), len(terms), "".join(
-                '<tr><th scope="row">%s</th>%s</tr>' % (_esc(t), acts(t, g)) for t in terms))
+                '<tr><th scope="row">%s</th><td class="tnum">%d</td>%s</tr>'
+                % (_esc(t), cnt.get(t, 0), acts(t, g)) for t in by_count(terms)))
         for g, terms in by_group.items())
-    disc = sorted(p["discovered"], key=lambda d: -(d.get("n") or 0))
+    disc = sorted(p["discovered"], key=lambda d: (-cnt.get(d.get("term"), 0), -(d.get("n") or 0)))
     drows = "".join(
-        '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum %s">%s</td>'
-        '<td class="tnum aux">%s</td>%s</tr>' % (
-            _esc(d.get("term")), d.get("n", 0), _sign_class(d.get("avg_sentiment")),
-            _num(d.get("avg_sentiment"), 2, plus=True), _esc((d.get("first_seen") or "")[:16]),
-            acts(d.get("term") or ""))
+        '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum aux">%d</td>'
+        '<td class="tnum %s">%s</td><td class="tnum aux">%s</td>%s</tr>' % (
+            _esc(d.get("term")), cnt.get(d.get("term"), 0), d.get("n", 0),
+            _sign_class(d.get("avg_sentiment")), _num(d.get("avg_sentiment"), 2, plus=True),
+            _esc((d.get("first_seen") or "")[:16]), acts(d.get("term") or ""))
         for d in disc)
+    removal = ('<section class="sec"><h2>집계 중 키워드</h2>'
+               '<p class="lede">지표에 쓰이는 키워드다. 언급이 많은 순. <b>제거</b>는 그룹 terms 에서 뺀다.</p>%s'
+               '</section>') % "".join(
+        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><p>%s</p></div>' % (
+            _esc(g.get("label") or g["id"]), len(ts),
+            " ".join('<span class="rm-t">%s <span class="aux tnum">%d</span> '
+                     '<button type="button" class="cp del" data-act="remove" data-term="%s">제거</button>'
+                     '<span class="rs" aria-live="polite"></span></span>'
+                     % (_esc(t), cnt.get(t, 0), _esc(t)) for t in by_count(ts)))
+        for g, ts in active)
     howto = ('그룹을 고르고 <b>추가</b>(그룹 terms 로 승인), <b>이동</b>(그 그룹 후보로 옮김), '
              '<b>삭제</b>(거절 목록에 넣어 다시 안 올라옴)를 누르면 결정이 서버에 접수된다. '
-             '처음 누를 때 비밀번호를 묻는다. 접수된 결정은 로컬 다음 실행이 시작될 때 적용되고, '
-             '이 페이지는 그 뒤 게시에서 바뀐다. 승인 전에는 지표에 들어가지 않는다.')
-    from common import KEYWORDS_PATH, load_json
-    kwdata = load_json(KEYWORDS_PATH, "keywords.json")
-    removal = ('<section class="sec"><h2>집계 중 키워드</h2>'
-               '<p class="lede">지표에 쓰이는 키워드다. <b>제거</b>는 그룹 terms 에서 뺀다.</p>%s'
-               '<p class="hint cp-out" aria-live="polite"></p></section>') % "".join(
-        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><p>%s</p></div>' % (
-            _esc(g.get("label") or g["id"]), len(g.get("terms") or []),
-            " ".join('<span class="rm-t">%s <button type="button" class="cp del" data-act="remove" '
-                     'data-term="%s">제거</button></span>' % (_esc(t), _esc(t))
-                     for t in g.get("terms") or []))
-        for g in kwdata["groups"])
+             '접수된 결정은 매시 7분 정시 실행 때 적용되고, 이 페이지는 그 뒤 게시에서 바뀐다. '
+             '승인 전에는 지표에 들어가지 않는다. 언급은 최근 24시간 글 중 제목과 본문 앞부분에 '
+             '그 말이 든 글 수다.')
+    gate = ('<section class="gate" id="gate" aria-label="비밀번호 확인">'
+            '<form id="gate-f" autocomplete="off"><label for="gate-pw">결정 전송 비밀번호</label> '
+            '<input id="gate-pw" type="password" autocomplete="current-password" required> '
+            '<button type="submit" class="cp">확인</button></form>'
+            '<p id="gate-ok" hidden>비밀번호 확인됨. 브라우저를 닫을 때까지 유지된다. '
+            '<button type="button" class="cp" id="gate-out">잠금</button></p>'
+            '<p id="gate-msg" class="hint">비밀번호 확인 상태를 묻는 중이다.</p></section>')
     return "".join([
         "<!DOCTYPE html>",
         '<html lang="ko"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         "<title>키워드 대시보드</title>",
-        "<style>%s%s.kg{margin:0 0 16px;}.kg h3{margin:0 0 6px;}"
-        ".grp{margin-right:6px;}.acts{white-space:nowrap;}.acts .cp{margin-left:3px;}"
-        ".cp.del:hover,.cp.del:focus-visible{border-color:var(--neg,#d55);}</style>" % (_font_face(), CSS),
-        '</head><body><main class="wrap">',
+        "<style>%s%s%s</style>" % (_font_face(), CSS, KW_CSS),
+        '</head><body class="locked"><main class="wrap kwpage">',
         '<p class="aux"><a href="index.html">← 여론 리포트</a></p>',
         '<h1>키워드 대시보드</h1>',
         '<p class="lede">학습 루프가 올린 승인 대기 키워드다. 생성 %s. %s</p>' % (
             _esc(data.get("generated_at") or ""), howto),
+        gate,
         '<section class="sec"><h2>그룹 후보 내 키워드 <span class="aux tnum">%d개</span></h2>'
-        '<p class="lede">기존 그룹에 넣자고 올라온 표현이다. 그룹별로 묶었다.</p>%s'
-        '<p class="hint cp-out" aria-live="polite"></p></section>' % (
-            len(p["candidates"]), cand or '<p class="empty">없음</p>'),
+        '<p class="lede">기존 그룹에 넣자고 올라온 표현이다. 그룹별로 묶고 언급이 많은 순으로 놓았다.</p>%s'
+        '</section>' % (len(p["candidates"]), cand or '<p class="empty">없음</p>'),
         '<section class="sec"><h2>신규 발견 키워드 <span class="aux tnum">%d개</span></h2>'
-        '<p class="lede">어느 그룹에도 없는 새 주제어다. 많이 나온 순. 그룹을 고르고 추가한다.</p>'
-        '<div class="tw"><table class="kt"><thead><tr><th>키워드</th><th>횟수</th><th>평균감성</th>'
-        '<th>처음 발견</th><th>그룹 · 작업</th></tr></thead><tbody>%s</tbody></table></div>'
-        '<p class="hint cp-out" aria-live="polite"></p></section>' % (
-            len(disc), drows or '<tr><td colspan="5" class="empty">없음</td></tr>'),
+        '<p class="lede">어느 그룹에도 없는 새 주제어다. 언급이 많은 순. 그룹을 고르고 추가한다. '
+        '학습은 학습 루프가 그 주제어를 뽑은 누적 횟수다.</p>'
+        '<div class="ktw"><table class="kt"><thead><tr><th>키워드</th><th>언급</th><th>학습</th>'
+        '<th>평균감성</th><th>처음 발견</th><th>작업</th></tr></thead><tbody>%s</tbody></table></div>'
+        '</section>' % (len(disc), drows or '<tr><td colspan="6" class="empty">없음</td></tr>'),
         removal,
-        "</main>", _decision_script(), "</body></html>"])
+        "</main>",
+        '<div id="kwstat" class="kwstat" role="status" aria-live="polite" hidden></div>',
+        _decision_script(), "</body></html>"])
+
+
+KW_CSS = (
+    "[hidden]{display:none !important;}"
+    ".kwpage{padding-bottom:72px;}"
+    ".kg{margin:0 0 16px;}.kg h3{margin:0 0 6px;}"
+    ".ktw{overflow-x:auto;-webkit-overflow-scrolling:touch;}"   # 메인 리포트의 .tw 와 달리 좁은 화면에서도 보인다
+    ".grp{margin-right:6px;}.acts{white-space:nowrap;}.acts .cp{margin-left:3px;}"
+    ".cp.del:hover,.cp.del:focus-visible{border-color:var(--neg,#d55);}"
+    ".rs{margin-left:6px;font-size:12px;color:var(--fg2);}"
+    ".sent .rs{color:var(--fg);font-weight:600;}.sent .cp{opacity:.4;}"
+    ".rm-t{display:inline-block;margin:0 6px 6px 0;}"
+    ".gate{margin:14px 0 18px;padding:12px 14px;border:1px solid var(--seam);background:var(--panel);}"
+    ".gate form{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:0;}"
+    ".gate input{font:inherit;padding:5px 8px;min-width:12em;}"
+    ".gate p{margin:6px 0 0;}"
+    ".locked button.cp[data-act]{opacity:.45;}"
+    ".kwstat{position:fixed;left:0;right:0;bottom:0;z-index:20;padding:11px 16px;"
+    "background:var(--panel);border-top:2px solid var(--seam);color:var(--fg);font-size:14px;}"
+    ".kwstat.ok{border-top-color:var(--pos,#3a8);}.kwstat.err{border-top-color:var(--neg,#d55);}"
+)
+
+# 결정 버튼 스크립트. 조용히 끝나는 경로가 없다: 모든 갈래가 아래 상태줄(kwstat)에 문구를 낸다.
+# 앱 안 브라우저도 돌도록 화살표 함수와 Element.closest 를 쓰지 않는다.
+DECISION_JS = r"""
+(function(){
+var stat=document.getElementById('kwstat'),gate=document.getElementById('gate'),
+gf=document.getElementById('gate-f'),pw=document.getElementById('gate-pw'),
+ok=document.getElementById('gate-ok'),gm=document.getElementById('gate-msg'),
+out=document.getElementById('gate-out'),unlocked=false,busy=false,
+NAMES={add:'추가',move:'이동','delete':'삭제',remove:'제거'};
+function say(msg,kind){stat.hidden=false;stat.textContent=msg;stat.className='kwstat'+(kind?' '+kind:'');}
+function lock(open,msg){unlocked=open;gf.hidden=open;ok.hidden=!open;gm.textContent=msg||'';
+document.body.className=open?'':'locked';}
+function up(el,sel){while(el&&el.nodeType===1){var m=el.matches||el.webkitMatchesSelector||el.msMatchesSelector;
+if(m&&m.call(el,sel))return el;el=el.parentNode;}return null;}
+function toGate(){if(gate.scrollIntoView)gate.scrollIntoView();if(pw&&!pw.hidden)pw.focus();}
+function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp');for(var i=0;i<bs.length;i++)bs[i].disabled=dis;}
+window.addEventListener('error',function(ev){say('스크립트 오류: '+ev.message+'. 새로고침 뒤에도 같으면 알려 주세요.','err');});
+if(!window.fetch){lock(false,'이 브라우저는 결정 전송을 지원하지 않는다.');
+say('이 브라우저는 결정 전송을 지원하지 않는다. 휴대폰 기본 브라우저(Chrome, Safari)로 연다.','err');return;}
+function api(method,path,body){var o={method:method,credentials:'same-origin',headers:{}};
+if(body){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body);}return fetch(path,o);}
+api('GET','/api/decisions/session').then(function(r){
+if(r.ok){lock(true,'');say('비밀번호 확인됨. 버튼을 눌러 결정을 보낼 수 있다.','ok');}
+else if(r.status===401){lock(false,'버튼을 쓰려면 먼저 비밀번호를 확인한다.');}
+else{lock(false,'서버 확인 실패 (상태 '+r.status+').');say('서버 확인 실패 (상태 '+r.status+'). 잠시 뒤 새로고침한다.','err');}
+}).catch(function(x){lock(false,'서버에 닿지 못했다.');say('서버에 닿지 못했다: '+x.message+'. 연결을 확인하고 새로고침한다.','err');});
+gf.addEventListener('submit',function(e){e.preventDefault();var v=pw.value;
+if(!v){say('비밀번호를 입력한다.','err');pw.focus();return;}
+say('비밀번호 확인 중이다.','');
+api('POST','/api/decisions/session',{password:v}).then(function(r){pw.value='';
+if(r.ok){lock(true,'');say('비밀번호 확인됨. 브라우저를 닫을 때까지 유지된다.','ok');}
+else if(r.status===401){say('비밀번호가 틀렸다. 다시 입력한다.','err');pw.focus();}
+else{say('비밀번호 확인 실패: 서버 오류 '+r.status,'err');}
+}).catch(function(x){say('비밀번호 확인 실패: 네트워크 오류 '+x.message,'err');});});
+out.addEventListener('click',function(){api('DELETE','/api/decisions/session').then(function(r){
+if(r.ok){lock(false,'잠갔다. 다시 쓰려면 비밀번호를 확인한다.');say('잠갔다.','ok');}
+else{say('잠금 실패: 서버 오류 '+r.status,'err');}}).catch(function(x){say('잠금 실패: 네트워크 오류 '+x.message,'err');});});
+document.addEventListener('click',function(e){try{
+var b=up(e.target,'button.cp');if(!b||!b.getAttribute('data-act'))return;
+var act=b.getAttribute('data-act'),t=b.getAttribute('data-term'),cell=b.parentNode,
+s=cell.querySelector('.grp'),g=s?s.value:'',rs=cell.querySelector('.rs');
+if(!unlocked){say('먼저 페이지 위에서 비밀번호를 확인한다.','err');toGate();return;}
+if(act==='move'&&s&&g===s.getAttribute('data-cur')){say('"'+t+'" 은 이미 이 그룹 후보다. 옮길 그룹을 고른 뒤 이동을 누른다.','err');s.focus();return;}
+if(busy){say('앞 결정을 보내는 중이다. 끝난 뒤 다시 누른다.','err');return;}
+busy=true;setBtns(cell,true);say('"'+t+'" '+NAMES[act]+' 결정을 보내는 중이다.','');
+api('POST','/api/decisions',{kind:act,term:t,group:g}).then(function(r){
+if(r.status===201){var gl=(s&&(act==='add'||act==='move'))?' → '+s.options[s.selectedIndex].text:'';
+say('접수됨: "'+t+'" '+NAMES[act]+gl+'. 매시 7분 정시 실행 때 적용되고, 그 뒤 게시에서 이 페이지가 바뀐다.','ok');
+if(rs)rs.textContent='접수됨 ('+NAMES[act]+')';cell.className+=' sent';return;}
+setBtns(cell,false);
+if(r.status===401){lock(false,'비밀번호 확인이 풀렸다. 다시 확인한다.');say('보내지 못했다: 비밀번호 확인이 풀렸다. 위에서 다시 확인한다.','err');toGate();return;}
+return r.json().then(function(j){return j;},function(){return {};}).then(function(j){
+say('보내지 못했다: 서버 '+r.status+(j&&j.error?' ('+j.error+')':''),'err');});
+}).then(null,function(x){setBtns(cell,false);say('보내지 못했다: 네트워크 오류 '+x.message,'err');})
+.then(function(){busy=false;});
+}catch(x){busy=false;say('스크립트 오류: '+x.message,'err');}});
+})();
+"""
 
 
 def _decision_script() -> str:
-    """버튼 → 결정 API. 비밀번호는 탭을 닫으면 사라지는 sessionStorage 에만 둔다."""
-    return (
-        "<script>document.addEventListener('click',function(e){"
-        "var b=e.target.closest&&e.target.closest('.cp');if(!b||!b.getAttribute('data-act'))return;"
-        "var act=b.getAttribute('data-act'),t=b.getAttribute('data-term'),"
-        "s=b.parentNode.querySelector('.grp'),g=s?s.value:'',"
-        "o=b.closest('section').querySelector('.cp-out');"
-        "var pw=sessionStorage.getItem('loa_pw');"
-        "if(!pw){pw=window.prompt('결정 전송 비밀번호');if(!pw)return;}"
-        "b.disabled=true;"
-        "fetch('/api/decisions',{method:'POST',headers:{'Content-Type':'application/json','X-Admin-Password':pw},"
-        "body:JSON.stringify({kind:act,term:t,group:g})}).then(function(r){"
-        "if(r.status===401){sessionStorage.removeItem('loa_pw');throw new Error('비밀번호가 틀렸다');}"
-        "if(!r.ok)throw new Error('서버 오류 '+r.status);"
-        "sessionStorage.setItem('loa_pw',pw);"
-        "o.textContent='접수됨: '+t+' ('+act+'). 로컬 다음 실행 때 적용된다.';"
-        "}).catch(function(x){o.textContent='전송 실패: '+x.message;}).then(function(){b.disabled=false;});"
-        "});</script>")
+    return "<script>%s</script>" % DECISION_JS
 
 
 PROMOTE_CMD = "python loa_opinion.py promote-keyword"

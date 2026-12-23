@@ -1,6 +1,6 @@
 // GET  /api/decisions  : 로컬이 대기 결정을 받아간다 (X-Sync-Token)
-// POST /api/decisions  : 웹이 결정을 보낸다 (X-Admin-Password)
-import { KINDS, PREFIX, json, checkAdmin, checkSync, configured } from "../../_shared.js";
+// POST /api/decisions  : 웹이 결정을 보낸다 (세션 쿠키 또는 X-Admin-Password)
+import { KINDS, PREFIX, json, checkAdmin, checkSync, checkSession, configured } from "../../_shared.js";
 
 export async function onRequestGet({ request, env }) {
   if (!configured(env)) return json({ error: "서버 설정(KV 바인딩, 비밀값)이 없다" }, 503);
@@ -21,7 +21,8 @@ export async function onRequestGet({ request, env }) {
 
 export async function onRequestPost({ request, env }) {
   if (!configured(env)) return json({ error: "서버 설정(KV 바인딩, 비밀값)이 없다" }, 503);
-  if (!checkAdmin(request, env)) return json({ error: "unauthorized" }, 401);
+  if (!checkAdmin(request, env) && !(await checkSession(request, env)))
+    return json({ error: "unauthorized" }, 401);
   let body;
   try {
     body = await request.json();

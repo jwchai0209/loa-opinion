@@ -29,3 +29,49 @@ export function checkSync(request, env) {
 export function configured(env) {
   return !!(env.DECISIONS && env.ADMIN_PASSWORD && env.SYNC_TOKEN);
 }
+
+// ---- 웹 세션: 비밀번호 확인 뒤 브라우저가 열려 있는 동안 유지되는 쿠키
+// 값은 "발급시각.서명" 이다. 서명 키는 ADMIN_PASSWORD 라 비밀번호를 바꾸면 기존 세션이 모두 풀린다.
+// 쿠키에 만료를 두지 않아 브라우저를 닫으면 사라진다. 서버 쪽에서도 7일이 지나면 받지 않는다.
+export const SESSION_COOKIE = "loa_admin";
+const SESSION_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function hmacHex(key, msg) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(msg));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export async function issueSession(env) {
+  const at = String(Date.now());
+  return at + "." + (await hmacHex(env.ADMIN_PASSWORD, "loa-admin." + at));
+}
+
+export function sessionCookie(value) {
+  // Path=/api: 결정 API 로만 간다. Max-Age 가 없어 브라우저를 닫으면 지워진다.
+  return `${SESSION_COOKIE}=${value}; Path=/api; HttpOnly; Secure; SameSite=Strict`;
+}
+
+export function clearSessionCookie() {
+  return `${SESSION_COOKIE}=; Path=/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+}
+
+function readCookie(request, name) {
+  const raw = request.headers.get("cookie") || "";
+  for (const part of raw.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return "";
+}
+
+export async function checkSession(request, env) {
+  const v = readCookie(request, SESSION_COOKIE);
+  const dot = v.indexOf(".");
+  if (dot <= 0 || !env.ADMIN_PASSWORD) return false;
+  const at = v.slice(0, dot);
+  const age = Date.now() - Number(at);
+  if (!/^\d+$/.test(at) || age < 0 || age > SESSION_MAX_MS) return false;
+  return safeEqual(v.slice(dot + 1), await hmacHex(env.ADMIN_PASSWORD, "loa-admin." + at));
+}
