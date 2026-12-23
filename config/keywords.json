@@ -1519,6 +1519,18 @@
       "first_seen": "2026-11-11 09:20:00"
     },
     {
+      "term": "학디",
+      "n": 11,
+      "avg_sentiment": -0.155,
+      "first_seen": "2026-12-05 04:10:26"
+    },
+    {
+      "term": "재획",
+      "n": 11,
+      "avg_sentiment": -0.1,
+      "first_seen": "2026-11-07 16:22:53"
+    },
+    {
       "term": "로딩",
       "n": 10,
       "avg_sentiment": 0.16,
@@ -1571,6 +1583,24 @@
       "n": 10,
       "avg_sentiment": 0.02,
       "first_seen": "2026-11-18 14:30:28"
+    },
+    {
+      "term": "코어",
+      "n": 10,
+      "avg_sentiment": -0.14,
+      "first_seen": "2026-12-04 22:21:17"
+    },
+    {
+      "term": "개발력",
+      "n": 10,
+      "avg_sentiment": -0.73,
+      "first_seen": "2026-12-15 12:19:05"
+    },
+    {
+      "term": "의뢰",
+      "n": 10,
+      "avg_sentiment": -0.03,
+      "first_seen": "2026-12-22 18:37:14"
     }
   ],
   "history": [
