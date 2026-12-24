@@ -36,22 +36,7 @@
         "브레이커",
         "창술사"
       ],
-      "candidates": [
-        "부앙바드",
-        "신직업",
-        "직업설계",
-        "출석보상",
-        "투력보상",
-        "직업개편",
-        "뿌리클래스",
-        "지옥보상",
-        "신규직업",
-        "피방보상",
-        "레이드보상",
-        "차등보상",
-        "보상체계",
-        "주간보상"
-      ]
+      "candidates": []
     },
     {
       "id": "monetize",
@@ -81,7 +66,10 @@
         "골드시세",
         "유통골드",
         "골드보상",
-        "보석값"
+        "보석값",
+        "에스더무기",
+        "유물각인서",
+        "에스더기운"
       ],
       "candidates": [
         "보석 원대화",
@@ -91,7 +79,6 @@
         "보석가격",
         "골드거래",
         "보석시세",
-        "주년아바타",
         "상품가격",
         "합성",
         "성휘보석",
@@ -111,7 +98,6 @@
         "노보석",
         "과금구조",
         "인형뽑기",
-        "피방아바타",
         "골드섬",
         "광휘보석",
         "골드레이드",
@@ -121,7 +107,6 @@
         "골드수급",
         "레이드골드",
         "원정대보석",
-        "동료원정대",
         "아바타상자"
       ]
     },
@@ -143,7 +128,11 @@
         "싱글컨텐츠",
         "직업변경",
         "월드보스",
-        "아크부스트"
+        "아크부스트",
+        "동료원정대",
+        "프론티어",
+        "가디언프론티어",
+        "동료 시스템"
       ],
       "candidates": [
         "하드레이드",
@@ -246,7 +235,8 @@
         "대기열",
         "쇼케이스",
         "프로모션",
-        "바이럴"
+        "바이럴",
+        "피방보상"
       ],
       "candidates": [
         "계정",
@@ -294,7 +284,8 @@
         "병탁",
         "재학",
         "이병탁",
-        "학디"
+        "학디",
+        "탁디"
       ],
       "candidates": [
         "신창섭",
@@ -345,16 +336,18 @@
         "육성",
         "시너지",
         "효율",
-        "파괴석"
+        "파괴석",
+        "제한",
+        "스펙업",
+        "무기강화",
+        "방어구강화",
+        "에스더의기운"
       ],
       "candidates": [
-        "스펙업",
         "10겁작",
         "대화",
         "아이템",
         "레벨업",
-        "제한",
-        "무기강화",
         "프리셋",
         "템레벨",
         "8겁작",
@@ -364,9 +357,7 @@
         "슬롯강화",
         "장비레벨",
         "장비이관",
-        "프론티어",
         "장비강화",
-        "방어구강화",
         "강화재료",
         "스펙컷",
         "악세이관",
@@ -377,13 +368,9 @@
         "엔드스펙",
         "레벨제한",
         "캐릭육성",
-        "에스더기운",
-        "에스더무기",
-        "에스더의기운",
         "레벨컷",
-        "유물각인서",
-        "가디언프론티어",
-        "원대"
+        "원대",
+        "템렙제한"
       ]
     },
     {
@@ -399,20 +386,20 @@
         "인플레",
         "귀골",
         "거래",
-        "경제"
+        "경제",
+        "거래가능",
+        "경매장",
+        "화폐거래소",
+        "현금거래"
       ],
       "candidates": [
         "계정거래",
-        "경매장",
         "중고거래",
         "개인거래",
         "거래횟수",
         "거래제한",
-        "화폐거래소",
         "우회거래",
-        "현금거래",
         "닉네임경매",
-        "거래가능",
         "닉네임거래",
         "쌀거래",
         "거래사기",
@@ -425,28 +412,47 @@
     {
       "id": "g202612241008",
       "label": "전투밸런스",
-      "terms": [],
+      "terms": [
+        "차등보상"
+      ],
       "candidates": [],
       "parent": "balance"
     },
     {
       "id": "g202612241008_2",
       "label": "보상밸런스",
-      "terms": [],
+      "terms": [
+        "주간보상",
+        "보상체계",
+        "지옥보상",
+        "레이드보상",
+        "출석보상",
+        "투력보상"
+      ],
       "candidates": [],
       "parent": "balance"
     },
     {
       "id": "g202612241008_3",
       "label": "클래스밸런스",
-      "terms": [],
+      "terms": [
+        "신직업",
+        "신규직업",
+        "부앙바드",
+        "뿌리클래스",
+        "직업개편",
+        "직업설계"
+      ],
       "candidates": [],
       "parent": "balance"
     },
     {
       "id": "g202612241008_4",
       "label": "아바타",
-      "terms": [],
+      "terms": [
+        "주년아바타",
+        "피방아바타"
+      ],
       "candidates": [],
       "parent": "monetize"
     },
@@ -463,6 +469,311 @@
       "terms": [],
       "candidates": [],
       "parent": "monetize"
+    },
+    {
+      "id": "g202612250108",
+      "label": "토이피아",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_2",
+      "label": "황금 나침반",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_3",
+      "label": "싱글 레이드",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_4",
+      "label": "동료 원정대",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_5",
+      "label": "모험가 의뢰",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_6",
+      "label": "에스더 리더",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_7",
+      "label": "알데바란의 바다",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_8",
+      "label": "바다낚시",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_9",
+      "label": "PC방",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_10",
+      "label": "바이럴",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250108_11",
+      "label": "기타",
+      "terms": [],
+      "candidates": []
+    },
+    {
+      "id": "g202612250108_12",
+      "label": "타게임",
+      "terms": [],
+      "candidates": []
+    },
+    {
+      "id": "g202612250108_13",
+      "label": "시사이슈",
+      "terms": [],
+      "candidates": []
+    },
+    {
+      "id": "g202612250108_14",
+      "label": "디스트로이어",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_15",
+      "label": "워로드",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_16",
+      "label": "버서커",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_17",
+      "label": "홀리나이트",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_18",
+      "label": "슬레이어",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_19",
+      "label": "발키리",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_20",
+      "label": "배틀마스터",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_21",
+      "label": "인파이터",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_22",
+      "label": "기공사",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_23",
+      "label": "창술사",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_24",
+      "label": "스트라이커",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_25",
+      "label": "브레이커",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_26",
+      "label": "데빌헌터",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_27",
+      "label": "블래스터",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_28",
+      "label": "호크아이",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_29",
+      "label": "스카우터",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_30",
+      "label": "건슬링어",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_31",
+      "label": "트레이서",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_32",
+      "label": "바드",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_33",
+      "label": "서머너",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_34",
+      "label": "아르카나",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_35",
+      "label": "소서리스",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_36",
+      "label": "블레이드",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_37",
+      "label": "데모닉",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_38",
+      "label": "리퍼",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_39",
+      "label": "소울이터",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_40",
+      "label": "도화가",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_41",
+      "label": "기상술사",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_42",
+      "label": "환수사",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_43",
+      "label": "차원술사",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
+    },
+    {
+      "id": "g202612250108_44",
+      "label": "가디언나이트",
+      "terms": [],
+      "candidates": [],
+      "parent": "balance"
     }
   ],
   "discovered": [
@@ -1589,6 +1900,12 @@
       "first_seen": "2026-11-07 07:10:25"
     },
     {
+      "term": "미끼",
+      "n": 18,
+      "avg_sentiment": -0.067,
+      "first_seen": "2026-12-19 03:29:09"
+    },
+    {
       "term": "발사대",
       "n": 17,
       "avg_sentiment": -0.065,
@@ -1643,22 +1960,16 @@
       "first_seen": "2026-11-08 10:13:22"
     },
     {
-      "term": "탁디",
-      "n": 12,
-      "avg_sentiment": -0.008,
-      "first_seen": "2026-12-04 16:17:05"
-    },
-    {
-      "term": "동료 시스템",
-      "n": 12,
-      "avg_sentiment": -0.283,
-      "first_seen": "2026-11-08 22:18:54"
-    },
-    {
       "term": "김배마",
       "n": 12,
       "avg_sentiment": -0.058,
       "first_seen": "2026-12-02 08:15:35"
+    },
+    {
+      "term": "사료",
+      "n": 12,
+      "avg_sentiment": -0.25,
+      "first_seen": "2026-12-16 19:17:07"
     },
     {
       "term": "강원기",
@@ -2255,6 +2566,204 @@
       "group": "growth",
       "action": "added",
       "at": "2026-12-24 16:08"
+    },
+    {
+      "term": "주간보상",
+      "group": "g202612241008_2",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "차등보상",
+      "group": "g202612241008",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "신직업",
+      "group": "g202612241008_3",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "피방보상",
+      "group": "ops",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "신규직업",
+      "group": "g202612241008_3",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "보상체계",
+      "group": "g202612241008_2",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "지옥보상",
+      "group": "g202612241008_2",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "레이드보상",
+      "group": "g202612241008_2",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "부앙바드",
+      "group": "g202612241008_3",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "뿌리클래스",
+      "group": "g202612241008_3",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "직업개편",
+      "group": "g202612241008_3",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "직업설계",
+      "group": "g202612241008_3",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "출석보상",
+      "group": "g202612241008_2",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "투력보상",
+      "group": "g202612241008_2",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "동료원정대",
+      "group": "content",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "주년아바타",
+      "group": "g202612241008_4",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "피방아바타",
+      "group": "g202612241008_4",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "프론티어",
+      "group": "content",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "가디언프론티어",
+      "group": "content",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "제한",
+      "group": "growth",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "스펙업",
+      "group": "growth",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "에스더무기",
+      "group": "monetize",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "유물각인서",
+      "group": "monetize",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "무기강화",
+      "group": "growth",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "방어구강화",
+      "group": "growth",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "에스더기운",
+      "group": "monetize",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "에스더의기운",
+      "group": "growth",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "거래가능",
+      "group": "market",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "경매장",
+      "group": "market",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "화폐거래소",
+      "group": "market",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "현금거래",
+      "group": "market",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "동료 시스템",
+      "group": "content",
+      "action": "added",
+      "at": "2026-12-25 01:08"
+    },
+    {
+      "term": "탁디",
+      "group": "people",
+      "action": "added",
+      "at": "2026-12-25 01:08"
     }
   ],
   "group_history": [
@@ -2357,6 +2866,311 @@
       "label": "인물",
       "old_parent": null,
       "parent": "ops"
+    },
+    {
+      "group": "g202612250108",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "토이피아",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_2",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "황금 나침반",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_3",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "싱글 레이드",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_4",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "동료 원정대",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_5",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "모험가 의뢰",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_6",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "에스더 리더",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_7",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "알데바란의 바다",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_8",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "바다낚시",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_9",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "PC방",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_10",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "바이럴",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250108_11",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "기타"
+    },
+    {
+      "group": "g202612250108_12",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "타게임"
+    },
+    {
+      "group": "g202612250108_13",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "시사이슈"
+    },
+    {
+      "group": "g202612250108_14",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "디스트로이어",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_15",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "워로드",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_16",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "버서커",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_17",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "홀리나이트",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_18",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "슬레이어",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_19",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "발키리",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_20",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "배틀마스터",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_21",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "인파이터",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_22",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "기공사",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_23",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "창술사",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_24",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "스트라이커",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_25",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "브레이커",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_26",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "데빌헌터",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_27",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "블래스터",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_28",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "호크아이",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_29",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "스카우터",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_30",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "건슬링어",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_31",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "트레이서",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_32",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "바드",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_33",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "서머너",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_34",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "아르카나",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_35",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "소서리스",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_36",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "블레이드",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_37",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "데모닉",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_38",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "리퍼",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_39",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "소울이터",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_40",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "도화가",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_41",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "기상술사",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_42",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "환수사",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_43",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "차원술사",
+      "parent": "balance"
+    },
+    {
+      "group": "g202612250108_44",
+      "action": "added",
+      "at": "2026-12-25 01:08",
+      "label": "가디언나이트",
+      "parent": "balance"
     }
   ]
 }
