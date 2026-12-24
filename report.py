@@ -618,24 +618,65 @@ def _table48(datas) -> str:
             '</table></div></details>' % (head, sub, "".join(rows)))
 
 
-# ---------------------------- 시간 × 키워드 (PC 격자 / 모바일 행)
+# ---------------------------- 분류 계층 (대분류 행 아래 중분류 행)
+
+HIER_NOTE = ('들여 쓴 행은 중분류다. 대분류 숫자는 자기 키워드와 중분류 키워드를 모두 합친 값이고, '
+             '한 글이 여러 중분류에 걸려도 대분류에서는 한 번만 센다. 기타는 아직 중분류에 넣지 않은 키워드다.')
+
+
+def _hier(items, key, top_n=None) -> list:
+    """(id, 지표) 목록을 대분류 순서로 세우고, 각 대분류 바로 뒤에 그 중분류를 붙인다.
+    정렬 기준(key)은 같은 층 안에서만 쓴다. 기타는 중분류 맨 뒤다. top_n 은 대분류 수 제한."""
+    tops = [(k, v) for k, v in items if not v.get("parent")]
+    kids = {}
+    for k, v in items:
+        if v.get("parent"):
+            kids.setdefault(v["parent"], []).append((k, v))
+    tops.sort(key=key)
+    if top_n:
+        tops = tops[:top_n]
+    out = []
+    for k, v in tops:
+        out.append((k, v))
+        out += sorted(kids.get(k, []), key=lambda kv: (kv[1].get("etc", False), key(kv)))
+    return out
+
+
+def _has_sub(items) -> bool:
+    return any(v.get("parent") for _, v in items)
+
+
+def _cat_label(m) -> str:
+    """분류 행 머리. 중분류는 들여 쓰고 '대분류 › 중분류' 를 title 로 둔다."""
+    if m.get("parent"):
+        return '<span class="sub-mark" aria-hidden="true">└</span><span title="%s">%s</span>' % (
+            _esc(m.get("path") or m["label"]), _esc(m["label"]))
+    return _esc(m["label"])
+
+
+def _cat_tr(m) -> str:
+    return ' class="cat-sub"' if m.get("parent") else ""
+
+
+# ---------------------------- 시간 × 분류 (PC 격자 / 모바일 행)
 
 def _section_heatmap(data, buckets) -> str:
     changes = data.get("keyword_changes") or {"added": [], "removed": []}
-    added = []  # 표에는 키워드 그룹만 둔다 (신규 키워드 행 제외)
+    added = []  # 표에는 분류만 둔다 (신규 키워드 행 제외)
     kws = [(k, v) for k, v in data["keywords"].items()
            if not k.startswith("__") and v["mentions"] > 0]
     removed_html = _removed_keywords(changes["removed"])
     if (not kws and not added) or not buckets:
-        return ('<section class="sec"><h2>시간 × 키워드</h2>'
-                '<p class="empty">집계된 키워드가 없다</p>%s</section>' % removed_html)
-    kws.sort(key=lambda kv: -kv[1]["mentions"])
-    kws = kws[:BUDGET["keywords"]]
+        return ('<section class="sec"><h2>시간 × 분류</h2>'
+                '<p class="empty">집계된 분류가 없다</p>%s</section>' % removed_html)
+    sub = _has_sub(kws)
+    kws = _hier(kws, lambda kv: -kv[1]["mentions"], BUDGET["keywords"])
     # 신규 키워드는 표 최상단에 따로 — 그룹 행과 같은 축으로 비교된다
     rows_src = [("new", a["term"], "신규 %s" % a["at"][5:16], a["series"], a["mentions"])
                 for a in added]
-    rows_src += [("", m["label"], "", m["series"], m["mentions"]) for _, m in kws]
+    rows_src += [("", m.get("path") or m["label"], "", m["series"], m["mentions"]) for _, m in kws]
     keys = [None] * len(added) + [k for k, _ in kws]
+    metas = [None] * len(added) + [m for _, m in kws]
     marks = {(b["keyword"], b["bucket"]): b for b in data.get("burst_marks") or []}
     peak = max((max(s.values()) if s else 0) for _, _, _, s, _ in rows_src) or 1
 
@@ -648,7 +689,9 @@ def _section_heatmap(data, buckets) -> str:
         for b in buckets)
     rows = []
     spark_rows = []
-    for (kind, label, tag, series, mentions), key in zip(rows_src, keys):
+    for (kind, label, tag, series, mentions), key, meta in zip(rows_src, keys, metas):
+        rhead = _cat_label(meta) if meta else _esc(label)
+        trc = ' class="kw-new"' if kind else (_cat_tr(meta) if meta else "")
         cells = []
         for b in buckets:
             n = series.get(b, 0)
@@ -666,24 +709,23 @@ def _section_heatmap(data, buckets) -> str:
         tag_html = '<span class="new-tag">%s</span>' % _esc(tag) if tag else ""
         rows.append('<tr%s><th scope="row" class="hk">%s'
                     '<span class="aux tnum">%d</span>%s</th>%s</tr>' % (
-                        ' class="kw-new"' if kind else "", _esc(label), mentions,
-                        tag_html, "".join(cells)))
+                        trc, rhead, mentions, tag_html, "".join(cells)))
         vals = [series.get(b, 0) for b in buckets]
         spark_rows.append(
             '<li%s><span class="sk">%s%s</span>%s'
             '<span class="sv tnum">%d</span></li>' % (
-                ' class="kw-new"' if kind else "", _esc(label), tag_html,
-                _sparkline(vals, peak), mentions))
+                trc, rhead, tag_html, _sparkline(vals, peak), mentions))
 
-    return ('<section class="sec"><h2>시간 × 키워드</h2>'
-            '<p class="lede">칸 밝기는 언급량이다. 동그라미는 키워드 집중이 시작된 시각이다'
-            ' (●: 3시간 뒤에도 집중 지속, ○: 3시간 안에 잦아듦, 점선: 아직 3시간이 안 지남).%s</p>'
+    return ('<section class="sec"><h2>시간 × 분류</h2>'
+            '<p class="lede">칸 밝기는 분류별 언급량이다. 동그라미는 키워드 집중이 시작된 시각이다'
+            ' (●: 3시간 뒤에도 집중 지속, ○: 3시간 안에 잦아듦, 점선: 아직 3시간이 안 지남).%s%s</p>'
             '<div class="hm-pc"><table class="hm">'
             '<thead><tr><th class="hk"></th>%s</tr></thead>'
             '<tbody>%s</tbody></table></div>'
             '<ul class="hm-sm">%s</ul>'
             '<p class="hint hm-sm-cap">왼쪽 %s시 → 오른쪽 %s시</p>%s'
             "</section>" % (
+                " " + HIER_NOTE if sub else "",
                 " 맨 위 강조 행은 새로 추가된 키워드다." if added else "",
                 head, "".join(rows), "".join(spark_rows),
                 _hour_label(buckets[0]), _hour_label(buckets[-1]), removed_html))
@@ -718,15 +760,15 @@ def _sparkline(vals, peak) -> str:
             'aria-hidden="true">%s</svg>' % (w, h, "".join(bars)))
 
 
-# ------------------------------------------------- 키워드 영향도
+# ------------------------------------------------- 분류 영향도
 
 def _section_keywords(data) -> str:
     kws = [(k, v) for k, v in data["keywords"].items()
            if not k.startswith("__") and v["mentions"] > 0]
     if not kws:
         return ""
-    kws.sort(key=lambda kv: -abs(kv[1]["impact"] or 0))
-    kws = kws[:BUDGET["keywords"]]
+    sub = _has_sub(kws)
+    kws = _hier(kws, lambda kv: -abs(kv[1]["impact"] or 0), BUDGET["keywords"])
     lim = max((abs(v["impact"] or 0) for _, v in kws), default=0) or 1
 
     rows = []
@@ -734,13 +776,13 @@ def _section_keywords(data) -> str:
     for kid, m in kws:
         imp = m["impact"]
         rows.append(
-            "<tr><th scope=\"row\">%s</th>"
+            "<tr%s><th scope=\"row\">%s</th>" % (_cat_tr(m), _cat_label(m)) +
             '<td class="tnum">%d</td><td class="tnum">%s</td>'
             '<td class="tnum %s">%s</td><td>%s</td>'
             '<td class="tnum">%s</td><td class="tnum">%s</td>'
             '<td class="tnum">%s</td><td class="tnum">%s</td>'
             '<td class="tnum">%d</td></tr>' % (
-                _esc(m["label"]), m["mentions"], _pct(m["share"], 1),
+                m["mentions"], _pct(m["share"], 1),
                 _sign_class(m["avg_sentiment"]),
                 _num(m["avg_sentiment"], 2, plus=True),
                 _impact_bar(imp, lim),
@@ -750,7 +792,7 @@ def _section_keywords(data) -> str:
                 else "관측 중",
                 "%dh" % m["sustained_h"], m["reignitions"]))
         cards.append(
-            '<li class="kcard"><h3>%s</h3>%s'
+            '<li class="kcard%s"><h3>%s</h3>%s'
             '<dl class="kd">'
             "<div><dt>언급</dt><dd class=\"tnum\">%d</dd></div>"
             '<div><dt>점유율</dt><dd class="tnum">%s</dd></div>'
@@ -761,7 +803,9 @@ def _section_keywords(data) -> str:
             '<div><dt>지속</dt><dd class="tnum">%dh</dd></div>'
             '<div><dt>재점화</dt><dd class="tnum">%d</dd></div>'
             "</dl></li>" % (
-                _esc(m["label"]), _impact_bar(imp, lim), m["mentions"],
+                " cat-sub" if m.get("parent") else "",
+                _esc(m.get("path") or m["label"]) if m.get("parent") else _esc(m["label"]),
+                _impact_bar(imp, lim), m["mentions"],
                 _pct(m["share"], 1), _sign_class(m["avg_sentiment"]),
                 _num(m["avg_sentiment"], 2, plus=True),
                 _sign_class(imp), _num(imp, 3, plus=True),
@@ -771,16 +815,16 @@ def _section_keywords(data) -> str:
                 else "관측 중",
                 m["sustained_h"], m["reignitions"]))
 
-    return ('<section class="sec"><h2>키워드 영향도</h2>'
-            '<p class="lede">영향도 = (키워드 포함 글의 가중 감성 − 전체 가중 감성) '
-            '× 점유율 × log1p(반응량). 부호가 방향이다.</p>'
+    return ('<section class="sec"><h2>분류 영향도</h2>'
+            '<p class="lede">영향도 = (그 분류 키워드가 든 글의 가중 감성 − 전체 가중 감성) '
+            '× 점유율 × log1p(반응량). 부호가 방향이다.%s</p>'
             '<div class="tw"><table class="kt">'
-            "<thead><tr><th>키워드</th><th>언급</th><th>점유율</th>"
+            "<thead><tr><th>분류</th><th>언급</th><th>점유율</th>"
             "<th>평균감성</th><th>영향도</th><th>최초</th><th>피크</th>"
             "<th>반감기</th><th>지속</th><th>재점화</th></tr></thead>"
             "<tbody>%s</tbody></table></div>"
             '<ul class="kcards">%s</ul></section>' % (
-                "".join(rows), "".join(cards)))
+                " " + HIER_NOTE if sub else "", "".join(rows), "".join(cards)))
 
 
 BURST_STATUS = {"sustained": "→ 3시간 뒤에도 지속", "ended": "→ 3시간 안에 잦아듦",
@@ -788,10 +832,10 @@ BURST_STATUS = {"sustained": "→ 3시간 뒤에도 지속", "ended": "→ 3시�
 
 
 def _kw_rows(d0) -> list:
-    """사이트별 표의 행: 키워드 그룹만, d0(인벤) 언급 수 내림차순."""
-    kws = sorted(((k, v) for k, v in d0["keywords"].items() if not k.startswith("__")),
-                 key=lambda kv: -kv[1]["mentions"])[:BUDGET["keywords"]]
-    return [("", m["label"], k) for k, m in kws]
+    """사이트별 표의 행: 분류만, d0(인벤) 언급 수 내림차순. 대분류 아래 중분류를 붙인다."""
+    kws = _hier([(k, v) for k, v in d0["keywords"].items() if not k.startswith("__")],
+                lambda kv: -kv[1]["mentions"], BUDGET["keywords"])
+    return [("", m, k) for k, m in kws]
 
 
 def _kw_series(d, kind, key) -> tuple:
@@ -808,20 +852,22 @@ def _section_split_heatmap(datas, buckets) -> str:
     cols = {k: [_kw_series(d, kind, key) for kind, _, key in rows] for k, _, d in srcs}
     peaks = {k: max([max(s.values(), default=0) for s, _ in v] + [1]) for k, v in cols.items()}
     body = []
-    for i, (kind, label, _) in enumerate(rows):
+    for i, (kind, m, _) in enumerate(rows):
         cells = "".join(
             '<td><span class="sp">%s<b class="tnum">%d</b></span></td>' % (
                 _sparkline([cols[k][i][0].get(b, 0) for b in buckets], peaks[k]), cols[k][i][1])
             for k, _, _ in srcs)
         body.append('<tr%s><th scope="row">%s%s</th>%s</tr>' % (
-            ' class="kw-new"' if kind else "", _esc(label),
+            ' class="kw-new"' if kind else _cat_tr(m), _cat_label(m),
             '<span class="new-tag">신규</span>' if kind else "", cells))
-    return ('<section class="sec"><h2>사이트별 시간 × 키워드</h2>'
-            '<p class="lede">같은 키워드를 한 행에 두고 사이트를 나란히 본다. 막대 높이는 '
-            '사이트마다 따로 맞췄다(사이트마다 글 수가 크게 다르다). 왼쪽 %s시, 오른쪽 %s시.</p>'
-            '<div class="tw2"><table class="split"><thead><tr><th>키워드</th>%s</tr></thead>'
+    sub = any(m.get("parent") for _, m, _ in rows)
+    return ('<section class="sec"><h2>사이트별 시간 × 분류</h2>'
+            '<p class="lede">같은 분류를 한 행에 두고 사이트를 나란히 본다. 막대 높이는 '
+            '사이트마다 따로 맞췄다(사이트마다 글 수가 크게 다르다). 왼쪽 %s시, 오른쪽 %s시.%s</p>'
+            '<div class="tw2"><table class="split"><thead><tr><th>분류</th>%s</tr></thead>'
             '<tbody>%s</tbody></table></div></section>' % (
                 _hour_label(buckets[0]), _hour_label(buckets[-1]),
+                " 들여 쓴 행은 중분류다." if sub else "",
                 "".join('<th><span class="src src-%s">%s</span></th>' % (k, lab) for k, lab, _ in srcs),
                 "".join(body)))
 
@@ -829,9 +875,9 @@ def _section_split_heatmap(datas, buckets) -> str:
 def _section_split_keywords(datas) -> str:
     srcs = [(k, lab, datas[k]) for k, lab in COLS2 if k in datas]
     d0 = datas["all"]
-    kws = sorted(((k, v) for k, v in d0["keywords"].items()
-                  if not k.startswith("__") and v["mentions"] > 0),
-                 key=lambda kv: -abs(kv[1]["impact"] or 0))[:BUDGET["keywords"]]
+    kws = _hier([(k, v) for k, v in d0["keywords"].items()
+                 if not k.startswith("__") and v["mentions"] > 0],
+                lambda kv: -abs(kv[1]["impact"] or 0), BUDGET["keywords"])
     if not kws or not srcs:
         return ""
     lims = {k: max([abs((d["keywords"].get(kid) or {}).get("impact") or 0) for kid, _ in kws]
@@ -847,13 +893,14 @@ def _section_split_keywords(datas) -> str:
             cells.append('<td class="tnum sg">%d</td><td class="tnum %s">%s</td><td>%s</td>' % (
                 s["mentions"], _sign_class(s["avg_sentiment"]),
                 _num(s["avg_sentiment"], 2, plus=True), _impact_bar(s["impact"], lims[k])))
-        body.append('<tr><th scope="row">%s</th>%s</tr>' % (_esc(m["label"]), "".join(cells)))
-    return ('<section class="sec"><h2>사이트별 키워드 영향도</h2>'
-            '<p class="lede">같은 키워드의 사이트별 언급, 평균 감성, 영향도다. '
-            '영향도 막대는 사이트마다 따로 맞췄다.</p>'
+        body.append('<tr%s><th scope="row">%s</th>%s</tr>' % (_cat_tr(m), _cat_label(m), "".join(cells)))
+    return ('<section class="sec"><h2>사이트별 분류 영향도</h2>'
+            '<p class="lede">같은 분류의 사이트별 언급, 평균 감성, 영향도다. '
+            '영향도 막대는 사이트마다 따로 맞췄다.%s</p>'
             '<div class="tw2"><table class="split kt2"><thead>'
-            '<tr><th rowspan="2">키워드</th>%s</tr><tr>%s</tr></thead>'
+            '<tr><th rowspan="2">분류</th>%s</tr><tr>%s</tr></thead>'
             '<tbody>%s</tbody></table></div></section>' % (
+                " 들여 쓴 행은 중분류다." if _has_sub(kws) else "",
                 "".join('<th colspan="3" class="sg"><span class="src src-%s">%s</span></th>' % (k, lab)
                         for k, lab, _ in srcs),
                 '<th class="sg">언급</th><th>평균감성</th><th>영향도</th>' * len(srcs),
@@ -977,32 +1024,50 @@ def _mention_counts(data, terms) -> dict:
 
 
 def render_keywords(data) -> str:
-    """키워드 대시보드 (keywords.html). 그룹 후보, 신규 발견, 집계 중 키워드를 최근 24시간
-    언급이 많은 순으로 나열한다. 버튼은 결정 API 로 보낸다 (첫 접속 때 비밀번호 확인)."""
+    """키워드 대시보드 (keywords.html). 분류 관리(대분류, 중분류), 분류 후보, 신규 발견, 집계 중
+    키워드를 보인다. 키워드 목록은 최근 24시간 언급이 많은 순이다. 집계 중 키워드는 골라서 다른
+    분류로 한 번에 옮길 수 있다. 버튼은 결정 API 로 보낸다 (첫 접속 때 비밀번호 확인)."""
     p = data["pending"]
-    groups = [(k, v["label"]) for k, v in data["keywords"].items() if not k.startswith("__")]
-    label = dict(groups)
     from common import KEYWORDS_PATH, load_json
     kwdata = load_json(KEYWORDS_PATH, "keywords.json")
-    active = [(g, list(g.get("terms") or [])) for g in kwdata["groups"]]
+    raw = kwdata["groups"]
+    top_ids = {g["id"] for g in raw if not g.get("parent")}
+    tops = [g for g in raw if not g.get("parent") or g["parent"] not in top_ids]
+    kids = {}
+    for g in raw:
+        if g.get("parent") in top_ids:
+            kids.setdefault(g["parent"], []).append(g)
+    lab = {g["id"]: str(g.get("label") or g["id"]) for g in raw}
+    path = {}
+    order = []                                   # (그룹, 층) 대분류 뒤에 중분류
+    for t in tops:
+        path[t["id"]] = lab[t["id"]]
+        order.append((t, 1))
+        for c in kids.get(t["id"], []):
+            path[c["id"]] = "%s › %s" % (lab[t["id"]], lab[c["id"]])
+            order.append((c, 2))
     cnt = _mention_counts(data, [c["term"] for c in p["candidates"]]
                           + [d.get("term") for d in p["discovered"]]
-                          + [t for _, ts in active for t in ts])
+                          + [t for g in raw for t in (g.get("terms") or [])])
+
+    def options(selected=None):
+        return "".join('<option value="%s"%s>%s</option>' % (
+            _esc(g["id"]), " selected" if g["id"] == selected else "", _esc(path[g["id"]]))
+            for g, _ in order)
 
     def acts(term, group=None):
-        sel = "".join('<option value="%s"%s>%s</option>' % (
-            _esc(k), " selected" if k == group else "", _esc(lbl)) for k, lbl in groups)
         cur = ' data-cur="%s"' % _esc(group) if group else ""
         t = _esc(term)
-        return ('<td class="acts"><select class="grp"%s aria-label="%s 그룹">%s</select>'
+        return ('<td class="acts"><select class="grp"%s aria-label="%s 분류">%s</select>'
                 '<button type="button" class="cp" data-act="add" data-term="%s">추가</button>'
                 '<button type="button" class="cp" data-act="move" data-term="%s">이동</button>'
                 '<button type="button" class="cp del" data-act="delete" data-term="%s">삭제</button>'
-                '<span class="rs" aria-live="polite"></span></td>' % (cur, t, sel, t, t, t))
+                '<span class="rs" aria-live="polite"></span></td>' % (cur, t, options(group), t, t, t))
 
     def by_count(terms):
         return sorted(terms, key=lambda t: (-cnt.get(t, 0), t))
 
+    # ---- 분류 후보 내 키워드 (분류 계층 순서)
     by_group = {}
     for c in p["candidates"]:
         by_group.setdefault(c["group"], []).append(c["term"])
@@ -1010,10 +1075,12 @@ def render_keywords(data) -> str:
         '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><div class="ktw">'
         '<table class="kt"><thead><tr><th>키워드</th><th>언급</th><th>작업</th></tr></thead>'
         '<tbody>%s</tbody></table></div></div>' % (
-            _esc(label.get(g, g)), len(terms), "".join(
+            _esc(path.get(g["id"], g["id"])), len(by_group[g["id"]]), "".join(
                 '<tr><th scope="row">%s</th><td class="tnum">%d</td>%s</tr>'
-                % (_esc(t), cnt.get(t, 0), acts(t, g)) for t in by_count(terms)))
-        for g, terms in by_group.items())
+                % (_esc(t), cnt.get(t, 0), acts(t, g["id"])) for t in by_count(by_group[g["id"]])))
+        for g, _ in order if by_group.get(g["id"]))
+
+    # ---- 신규 발견 키워드
     disc = sorted(p["discovered"], key=lambda d: (-cnt.get(d.get("term"), 0), -(d.get("n") or 0)))
     drows = "".join(
         '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum aux">%d</td>'
@@ -1022,43 +1089,91 @@ def render_keywords(data) -> str:
             _sign_class(d.get("avg_sentiment")), _num(d.get("avg_sentiment"), 2, plus=True),
             _esc((d.get("first_seen") or "")[:16]), acts(d.get("term") or ""))
         for d in disc)
+
+    # ---- 집계 중 키워드: 대분류마다 묶음, 그 안에 기타와 중분류. 골라서 옮긴다
+    def term_chips(g):
+        return " ".join(
+            '<span class="rm-t"><label><input type="checkbox" class="pick" value="%s" data-from="%s"> '
+            '%s <span class="aux tnum">%d</span></label> '
+            '<button type="button" class="cp del" data-act="remove" data-term="%s">제거</button>'
+            '<span class="rs" aria-live="polite"></span></span>'
+            % (_esc(t), _esc(g["id"]), _esc(t), cnt.get(t, 0), _esc(t))
+            for t in by_count(g.get("terms") or [])) or '<span class="aux">없음</span>'
+
+    blocks = []
+    for t in tops:
+        ch = kids.get(t["id"], [])
+        total = len({x for g in [t] + ch for x in (g.get("terms") or [])})
+        default = ch[0]["id"] if ch else t["id"]
+        parts = []
+        if ch:
+            parts.append('<div class="sub-blk"><h4>기타 <span class="aux tnum">%d개</span> '
+                         '<span class="aux">아직 중분류에 넣지 않은 키워드</span></h4><p>%s</p></div>'
+                         % (len(t.get("terms") or []), term_chips(t)))
+            parts += ['<div class="sub-blk"><h4><span class="sub-mark" aria-hidden="true">└</span>%s '
+                      '<span class="aux tnum">%d개</span></h4><p>%s</p></div>'
+                      % (_esc(lab[c["id"]]), len(c.get("terms") or []), term_chips(c)) for c in ch]
+        else:
+            parts.append('<p>%s</p>' % term_chips(t))
+        blocks.append(
+            '<div class="kg cat-block" data-top="%s"><h3>%s <span class="aux tnum">%d개</span></h3>'
+            '<p class="mv"><span class="mv-n tnum">선택 0개</span> '
+            '<select class="mvto" aria-label="%s 에서 고른 키워드를 옮길 분류">%s</select>'
+            '<button type="button" class="cp" data-act="terms_move">선택한 키워드 옮기기</button>'
+            '<span class="rs" aria-live="polite"></span></p>%s</div>' % (
+                _esc(t["id"]), _esc(lab[t["id"]]), total, _esc(lab[t["id"]]), options(default),
+                "".join(parts)))
     removal = ('<section class="sec"><h2>집계 중 키워드</h2>'
-               '<p class="lede">지표에 쓰이는 키워드다. 언급이 많은 순. <b>제거</b>는 그룹 terms 에서 뺀다.</p>%s'
-               '</section>') % "".join(
-        '<div class="kg"><h3>%s <span class="aux tnum">%d개</span></h3><p>%s</p></div>' % (
-            _esc(g.get("label") or g["id"]), len(ts),
-            " ".join('<span class="rm-t">%s <span class="aux tnum">%d</span> '
-                     '<button type="button" class="cp del" data-act="remove" data-term="%s">제거</button>'
-                     '<span class="rs" aria-live="polite"></span></span>'
-                     % (_esc(t), cnt.get(t, 0), _esc(t)) for t in by_count(ts)))
-        for g, ts in active)
-    howto = ('그룹을 고르고 <b>추가</b>(그룹 terms 로 승인), <b>이동</b>(그 그룹 후보로 옮김), '
+               '<p class="lede">지표에 쓰이는 키워드다. 언급이 많은 순. 키워드를 골라 <b>선택한 키워드 옮기기</b>로 '
+               '다른 분류(중분류)로 한 번에 옮긴다. 옮겨도 집계에서 빠지지 않는다. <b>제거</b>는 집계에서 뺀다.</p>'
+               '%s</section>') % "".join(blocks)
+
+    # ---- 분류 관리
+    ncand = {g: len(ts) for g, ts in by_group.items()}
+    labels_by_level = {"": [lab[t["id"]] for t in tops]}
+    for t in tops:
+        labels_by_level[t["id"]] = [lab[c["id"]] for c in kids.get(t["id"], [])]
+
+    def grow(g, level):
+        gid, lbl = g["id"], lab[g["id"]]
+        nk = len(kids.get(gid, [])) if level == 1 else 0
+        own = len(g.get("terms") or [])
+        name = ('<span class="sub-mark" aria-hidden="true">└</span>%s' % _esc(lbl)) if level == 2 else _esc(lbl)
+        return ('<tr%s><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum">%d</td>'
+                '<td class="acts"><input class="gname" type="text" maxlength="20" value="%s" aria-label="%s 새 이름">'
+                '<button type="button" class="cp" data-act="group_rename" data-group="%s" data-label="%s" '
+                'data-parent="%s">이름 바꾸기</button>'
+                '<button type="button" class="cp del" data-act="group_delete" data-group="%s" data-label="%s" '
+                'data-parent="%s" data-parent-label="%s" data-n="%d" data-kids="%d">분류 삭제</button>'
+                '<span class="rs" aria-live="polite"></span></td></tr>' % (
+                    ' class="cat-sub"' if level == 2 else "", name, own, ncand.get(gid, 0),
+                    _esc(lbl), _esc(lbl), _esc(gid), _esc(lbl), _esc(g.get("parent") or ""),
+                    _esc(gid), _esc(lbl), _esc(g.get("parent") or ""),
+                    _esc(lab.get(g.get("parent"), "")), own, nk))
+
+    par_opts = '<option value="">대분류로 추가</option>' + "".join(
+        '<option value="%s">%s 아래 중분류로</option>' % (_esc(t["id"]), _esc(lab[t["id"]])) for t in tops)
+    gmanage = (
+        '<section class="sec" id="groups" data-labels="%s"><h2>분류 관리 '
+        '<span class="aux tnum">대분류 %d개, 중분류 %d개</span></h2>'
+        '<p class="lede">대분류와 그 아래 중분류를 추가하고, 이름을 바꾸거나 지운다. 이름을 바꿔도 분류 안 키워드와 '
+        '지표는 이어진다. 중분류를 지우면 그 키워드와 후보는 대분류로 돌아가 기타가 된다(집계는 이어진다). '
+        '대분류를 지우면 그 집계 키워드는 집계에서 빠지고, 키워드와 후보는 신규 발견으로 돌아간다. 중분류가 있는 '
+        '대분류는 중분류를 먼저 지운다. 적용은 매시 7분 정시 실행 때다.</p>'
+        '<p class="gadd"><select class="gpar" aria-label="추가할 위치">%s</select>'
+        '<input class="gname" type="text" maxlength="20" placeholder="새 분류 이름 (20자까지)" '
+        'aria-label="새 분류 이름"><button type="button" class="cp" data-act="group_add">분류 추가</button>'
+        '<span class="rs" aria-live="polite"></span></p>'
+        '<div class="ktw"><table class="kt"><thead><tr><th>분류</th><th>집계</th><th>후보</th><th>작업</th></tr>'
+        '</thead><tbody>%s</tbody></table></div></section>') % (
+        _esc(json.dumps(labels_by_level, ensure_ascii=False)), len(tops),
+        sum(len(v) for v in kids.values()), par_opts, "".join(grow(g, lv) for g, lv in order))
+
+    howto = ('분류를 고르고 <b>추가</b>(분류 terms 로 승인), <b>이동</b>(그 분류 후보로 옮김), '
              '<b>삭제</b>(거절 목록에 넣어 다시 안 올라옴)를 누르면 결정이 서버에 접수된다. '
              '접수된 결정은 매시 7분 정시 실행 때 적용되고, 이 페이지는 그 뒤 게시에서 바뀐다. '
              '승인 전에는 지표에 들어가지 않는다. 언급은 최근 24시간 글 중 제목과 본문 앞부분에 '
              '그 말이 든 글 수다.')
-    ncand = {g: len(ts) for g, ts in by_group.items()}
-    glabels = [str(g.get("label") or g["id"]) for g, _ in active]
-    grows = "".join(
-        '<tr><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum">%d</td>'
-        '<td class="acts"><input class="gname" type="text" maxlength="20" value="%s" aria-label="%s 새 이름">'
-        '<button type="button" class="cp" data-act="group_rename" data-group="%s" data-label="%s">이름 바꾸기</button>'
-        '<button type="button" class="cp del" data-act="group_delete" data-group="%s" data-label="%s" data-n="%d">그룹 삭제</button>'
-        '<span class="rs" aria-live="polite"></span></td></tr>' % (
-            _esc(lbl), len(ts), ncand.get(g["id"], 0), _esc(lbl), _esc(lbl),
-            _esc(g["id"]), _esc(lbl), _esc(g["id"]), _esc(lbl), len(ts))
-        for (g, ts), lbl in zip(active, glabels))
-    gmanage = (
-        '<section class="sec" id="groups" data-labels="%s"><h2>그룹 관리 <span class="aux tnum">%d개</span></h2>'
-        '<p class="lede">그룹(카테고리)을 추가하고, 이름을 바꾸거나 지운다. 이름을 바꿔도 그룹 안 키워드와 지표는 '
-        '이어진다. 그룹을 지우면 그 그룹의 집계 키워드는 집계에서 빠지고, 그 키워드와 후보는 신규 발견으로 돌아가 '
-        '다른 그룹에 다시 넣을 수 있다. 마지막 남은 그룹은 지울 수 없다. 적용은 매시 7분 정시 실행 때다.</p>'
-        '<p class="gadd"><input class="gname" type="text" maxlength="20" placeholder="새 그룹 이름 (20자까지)" '
-        'aria-label="새 그룹 이름"><button type="button" class="cp" data-act="group_add">그룹 추가</button>'
-        '<span class="rs" aria-live="polite"></span></p>'
-        '<div class="ktw"><table class="kt"><thead><tr><th>그룹</th><th>집계</th><th>후보</th><th>작업</th></tr>'
-        '</thead><tbody>%s</tbody></table></div></section>') % (
-        _esc(json.dumps(glabels, ensure_ascii=False)), len(active), grows)
     gate = ('<section class="gate" id="gate" aria-label="비밀번호 확인">'
             '<form id="gate-f" autocomplete="off"><label for="gate-pw">결정 전송 비밀번호</label> '
             '<input id="gate-pw" type="password" autocomplete="current-password" required> '
@@ -1075,14 +1190,14 @@ def render_keywords(data) -> str:
         '</head><body class="locked"><main class="wrap kwpage">',
         '<p class="aux"><a href="index.html">← 여론 리포트</a></p>',
         '<h1>키워드 대시보드</h1>',
-        '<p class="lede">학습 루프가 올린 승인 대기 키워드다. 생성 %s. %s</p>' % (
+        '<p class="lede">학습 루프가 올린 승인 대기 키워드와 분류다. 생성 %s. %s</p>' % (
             _esc(data.get("generated_at") or ""), howto),
         gate, gmanage,
-        '<section class="sec"><h2>그룹 후보 내 키워드 <span class="aux tnum">%d개</span></h2>'
-        '<p class="lede">기존 그룹에 넣자고 올라온 표현이다. 그룹별로 묶고 언급이 많은 순으로 놓았다.</p>%s'
+        '<section class="sec"><h2>분류 후보 내 키워드 <span class="aux tnum">%d개</span></h2>'
+        '<p class="lede">기존 분류에 넣자고 올라온 표현이다. 분류별로 묶고 언급이 많은 순으로 놓았다.</p>%s'
         '</section>' % (len(p["candidates"]), cand or '<p class="empty">없음</p>'),
         '<section class="sec"><h2>신규 발견 키워드 <span class="aux tnum">%d개</span></h2>'
-        '<p class="lede">어느 그룹에도 없는 새 주제어다. 언급이 많은 순. 그룹을 고르고 추가한다. '
+        '<p class="lede">어느 분류에도 없는 새 주제어다. 언급이 많은 순. 분류를 고르고 추가한다. '
         '학습은 학습 루프가 그 주제어를 뽑은 누적 횟수다.</p>'
         '<div class="ktw"><table class="kt"><thead><tr><th>키워드</th><th>언급</th><th>학습</th>'
         '<th>평균감성</th><th>처음 발견</th><th>작업</th></tr></thead><tbody>%s</tbody></table></div>'
@@ -1103,6 +1218,14 @@ KW_CSS = (
     ".rs{margin-left:6px;font-size:12px;color:var(--fg2);}"
     ".sent .rs{color:var(--fg);font-weight:600;}.sent .cp{opacity:.4;}"
     ".rm-t{display:inline-block;margin:0 6px 6px 0;}"
+    ".sub-blk{margin:6px 0 10px 10px;padding-left:10px;border-left:2px solid var(--seam);}"
+    ".sub-blk h4{margin:0 0 4px;font-size:13px;}"
+    ".mv{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px;}"
+    ".mv select{max-width:16em;}.mv-n{font-size:12px;color:var(--fg2);min-width:4.5em;}"
+    ".rm-t label{cursor:pointer;}.pick{margin:0 2px 0 0;vertical-align:-2px;}"
+    ".rm-t.sent{opacity:.55;}"
+    "tr.cat-sub>th{padding-left:16px;font-weight:500;color:var(--fg2);}"
+    ".sub-mark{margin-right:4px;color:var(--fg3);font-weight:400;}"
     ".gname{font:inherit;padding:4px 7px;width:11em;margin-right:4px;}"
     ".gadd{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}"
     ".gate{margin:14px 0 18px;padding:12px 14px;border:1px solid var(--seam);background:var(--panel);}"
@@ -1124,17 +1247,21 @@ gf=document.getElementById('gate-f'),pw=document.getElementById('gate-pw'),
 ok=document.getElementById('gate-ok'),gm=document.getElementById('gate-msg'),
 out=document.getElementById('gate-out'),unlocked=false,busy=false,
 NAMES={add:'추가',move:'이동','delete':'삭제',remove:'제거',
-group_add:'그룹 추가',group_rename:'그룹 이름 바꾸기',group_delete:'그룹 삭제'},
-GL=(function(){var el=document.getElementById('groups');try{return JSON.parse(el.getAttribute('data-labels'))||[];}catch(x){return [];}})();
+group_add:'추가',group_rename:'이름 바꾸기',group_delete:'삭제',terms_move:'옮기기'},
+GL=(function(){var el=document.getElementById('groups');try{return JSON.parse(el.getAttribute('data-labels'))||{};}catch(x){return {};}})();
 function norm(v){return (v||'').replace(/\s+/g,' ').replace(/^ | $/g,'');}
-function taken(v,except){var k=v.toLowerCase();for(var i=0;i<GL.length;i++){if(GL[i].toLowerCase()===k&&GL[i]!==except)return true;}return false;}
+function taken(v,except,par){var L=GL[par||'']||[],k=v.toLowerCase();
+for(var i=0;i<L.length;i++){if(L[i].toLowerCase()===k&&L[i]!==except)return true;}return false;}
 function say(msg,kind){stat.hidden=false;stat.textContent=msg;stat.className='kwstat'+(kind?' '+kind:'');}
 function lock(open,msg){unlocked=open;gf.hidden=open;ok.hidden=!open;gm.textContent=msg||'';
 document.body.className=open?'':'locked';}
 function up(el,sel){while(el&&el.nodeType===1){var m=el.matches||el.webkitMatchesSelector||el.msMatchesSelector;
 if(m&&m.call(el,sel))return el;el=el.parentNode;}return null;}
 function toGate(){if(gate.scrollIntoView)gate.scrollIntoView();if(pw&&!pw.hidden)pw.focus();}
-function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp,input.gname');for(var i=0;i<bs.length;i++)bs[i].disabled=dis;}
+function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp,select.gpar,select.mvto,input.gname');
+for(var i=0;i<bs.length;i++)bs[i].disabled=dis;}
+function picked(block){var a=block.querySelectorAll('input.pick'),r=[];for(var i=0;i<a.length;i++)if(a[i].checked&&!a[i].disabled)r.push(a[i]);return r;}
+function recount(block){var n=picked(block).length,el=block.querySelector('.mv-n');if(el)el.textContent='선택 '+n+'개';}
 window.addEventListener('error',function(ev){say('스크립트 오류: '+ev.message+'. 새로고침 뒤에도 같으면 알려 주세요.','err');});
 if(!window.fetch){lock(false,'이 브라우저는 결정 전송을 지원하지 않는다.');
 say('이 브라우저는 결정 전송을 지원하지 않는다. 휴대폰 기본 브라우저(Chrome, Safari)로 연다.','err');return;}
@@ -1156,33 +1283,51 @@ else{say('비밀번호 확인 실패: 서버 오류 '+r.status,'err');}
 out.addEventListener('click',function(){api('DELETE','/api/decisions/session').then(function(r){
 if(r.ok){lock(false,'잠갔다. 다시 쓰려면 비밀번호를 확인한다.');say('잠갔다.','ok');}
 else{say('잠금 실패: 서버 오류 '+r.status,'err');}}).catch(function(x){say('잠금 실패: 네트워크 오류 '+x.message,'err');});});
+document.addEventListener('change',function(e){var c=up(e.target,'input.pick');if(c){var bl=up(c,'.cat-block');if(bl)recount(bl);}});
 document.addEventListener('click',function(e){try{
 var b=up(e.target,'button.cp');if(!b||!b.getAttribute('data-act'))return;
 var act=b.getAttribute('data-act'),t=b.getAttribute('data-term'),cell=b.parentNode,
-s=cell.querySelector('.grp'),g=s?s.value:'',rs=cell.querySelector('.rs');
+s=cell.querySelector('.grp'),g=s?s.value:'',rs=cell.querySelector('.rs'),body=null;
 if(!unlocked){say('먼저 페이지 위에서 비밀번호를 확인한다.','err');toGate();return;}
-var isG=act.indexOf('group_')===0,cur=b.getAttribute('data-label')||'',what='"'+t+'" ';
-if(isG){var inp=cell.querySelector('input.gname'),v=inp?norm(inp.value):'';g=b.getAttribute('data-group')||'';
+var cur=b.getAttribute('data-label')||'',par=b.getAttribute('data-parent')||'',what='"'+t+'" ',moved=[];
+if(act==='terms_move'){var bl=up(b,'.cat-block'),to=cell.querySelector('select.mvto'),ps=picked(bl);
+g=to.value;var toTxt=to.options[to.selectedIndex].text;
+if(!ps.length){say('옮길 키워드를 먼저 고른다 (키워드 앞 네모 칸).','err');return;}
+for(var i=0;i<ps.length;i++){if(ps[i].getAttribute('data-from')!==g)moved.push(ps[i]);}
+if(!moved.length){say('고른 키워드가 모두 이미 "'+toTxt+'" 에 있다. 옮길 분류를 다시 고른다.','err');to.focus();return;}
+var mv=[];for(i=0;i<moved.length;i++)mv.push({term:moved[i].value,from:moved[i].getAttribute('data-from')});
+body={kind:act,moves:mv,group:g};t=mv.length+'개 키워드';
+what='키워드 '+mv.length+'개를 "'+toTxt+'" 로 '+(ps.length>moved.length?'(이미 그 분류인 '+(ps.length-moved.length)+'개 빼고) ':'');}
+else if(act.indexOf('group_')===0){var inp=cell.querySelector('input.gname'),v=inp?norm(inp.value):'';g=b.getAttribute('data-group')||'';
+if(act==='group_add'){var gp=cell.querySelector('select.gpar');par=gp?gp.value:'';g=par;}
 if(act==='group_add'||act==='group_rename'){
-if(!v){say('그룹 이름을 입력한다.','err');inp.focus();return;}
-if(v.length>20){say('그룹 이름은 20자까지다. 지금 '+v.length+'자다.','err');inp.focus();return;}
+if(!v){say('분류 이름을 입력한다.','err');inp.focus();return;}
+if(v.length>20){say('분류 이름은 20자까지다. 지금 '+v.length+'자다.','err');inp.focus();return;}
+if(par&&v==='기타'){say('중분류 이름으로 "기타" 는 쓸 수 없다. 아직 중분류에 넣지 않은 키워드 칸 이름이다.','err');inp.focus();return;}
 if(act==='group_rename'&&v===cur){say('지금 이름과 같다. 새 이름을 입력한 뒤 누른다.','err');inp.focus();return;}
-if(taken(v,act==='group_rename'?cur:null)){say('같은 이름의 그룹 "'+v+'" 이 이미 있다. 다른 이름을 쓴다.','err');inp.focus();return;}
-t=v;what=act==='group_add'?'그룹 "'+v+'" ':'그룹 "'+cur+'" → "'+v+'" ';}
-else{if(b.getAttribute('data-armed')!=='1'){b.setAttribute('data-armed','1');b.textContent='한 번 더 눌러 삭제';
-say('그룹 "'+cur+'" 을 지우려면 8초 안에 한 번 더 누른다. 집계 키워드 '+(b.getAttribute('data-n')||0)+'개가 집계에서 빠지고, 그 키워드와 후보는 신규 발견으로 돌아간다.','err');
-setTimeout(function(){if(b.getAttribute('data-armed')==='1'){b.removeAttribute('data-armed');b.textContent='그룹 삭제';
-say('그룹 "'+cur+'" 삭제를 보내지 않았다 (두 번째 누름이 없었다).','');}},8000);return;}
-b.removeAttribute('data-armed');b.textContent='그룹 삭제';t=cur;what='그룹 "'+cur+'" ';}}
-if(act==='move'&&s&&g===s.getAttribute('data-cur')){say('"'+t+'" 은 이미 이 그룹 후보다. 옮길 그룹을 고른 뒤 이동을 누른다.','err');s.focus();return;}
+if(taken(v,act==='group_rename'?cur:null,par)){say('같은 '+(par?'대분류 안에':'대분류 목록에')+' "'+v+'" 이 이미 있다. 다른 이름을 쓴다.','err');inp.focus();return;}
+t=v;what=act==='group_add'?(par?'중분류 "'+v+'" ':'대분류 "'+v+'" '):'분류 "'+cur+'" → "'+v+'" ';}
+else{var nk=+(b.getAttribute('data-kids')||0);
+if(nk>0){say('대분류 "'+cur+'" 아래에 중분류 '+nk+'개가 있다. 중분류를 먼저 지운다.','err');return;}
+if(b.getAttribute('data-armed')!=='1'){b.setAttribute('data-armed','1');b.textContent='한 번 더 눌러 삭제';
+var n=b.getAttribute('data-n')||0;
+say(par?'중분류 "'+cur+'" 을 지우려면 8초 안에 한 번 더 누른다. 키워드 '+n+'개와 후보는 대분류 "'+b.getAttribute('data-parent-label')+'" 의 기타로 돌아간다 (집계는 이어진다).'
+:'대분류 "'+cur+'" 을 지우려면 8초 안에 한 번 더 누른다. 집계 키워드 '+n+'개가 집계에서 빠지고, 그 키워드와 후보는 신규 발견으로 돌아간다.','err');
+setTimeout(function(){if(b.getAttribute('data-armed')==='1'){b.removeAttribute('data-armed');b.textContent='분류 삭제';
+say('분류 "'+cur+'" 삭제를 보내지 않았다 (두 번째 누름이 없었다).','');}},8000);return;}
+b.removeAttribute('data-armed');b.textContent='분류 삭제';t=cur;what='분류 "'+cur+'" ';}}
+if(act==='move'&&s&&g===s.getAttribute('data-cur')){say('"'+t+'" 은 이미 이 분류 후보다. 옮길 분류를 고른 뒤 이동을 누른다.','err');s.focus();return;}
 if(busy){say('앞 결정을 보내는 중이다. 끝난 뒤 다시 누른다.','err');return;}
 busy=true;setBtns(cell,true);say(what+NAMES[act]+' 결정을 보내는 중이다.','');
-api('POST','/api/decisions',{kind:act,term:t,group:g}).then(function(r){
+api('POST','/api/decisions',body||{kind:act,term:t,group:g}).then(function(r){
 if(r.status===201){var gl=(s&&(act==='add'||act==='move'))?' → '+s.options[s.selectedIndex].text:'';
-say('접수됨: '+(isG?what:'"'+t+'" ')+NAMES[act]+gl+'. 매시 7분 정시 실행 때 적용되고, 그 뒤 게시에서 이 페이지가 바뀐다.','ok');
-if(act==='group_add'){GL.push(t);cell.querySelector('input.gname').value='';setBtns(cell,false);
+say('접수됨: '+(act.indexOf('group_')===0||act==='terms_move'?what:'"'+t+'" ')+NAMES[act]+gl+'. 매시 7분 정시 실행 때 적용되고, 그 뒤 게시에서 이 페이지가 바뀐다.','ok');
+if(act==='terms_move'){for(var j=0;j<moved.length;j++){var sp=moved[j].parentNode.parentNode;moved[j].checked=false;moved[j].disabled=true;
+sp.className+=' sent';var q=sp.querySelector('.rs');if(q)q.textContent='옮김 접수됨';}
+setBtns(cell,false);if(rs)rs.textContent='접수됨: '+moved.length+'개';recount(up(b,'.cat-block'));return;}
+if(act==='group_add'){(GL[par]=GL[par]||[]).push(t);cell.querySelector('input.gname').value='';setBtns(cell,false);
 if(rs)rs.textContent='접수됨: '+t;return;}
-if(act==='group_rename'){GL.push(t);}
+if(act==='group_rename'){(GL[par]=GL[par]||[]).push(t);}
 if(rs)rs.textContent='접수됨 ('+NAMES[act]+')';cell.className+=' sent';return;}
 setBtns(cell,false);
 if(r.status===401){lock(false,'비밀번호 확인이 풀렸다. 다시 확인한다.');say('보내지 못했다: 비밀번호 확인이 풀렸다. 위에서 다시 확인한다.','err');toGate();return;}
@@ -1949,6 +2094,12 @@ background:var(--bg,transparent);color:inherit;border:1px solid var(--seam-s);bo
 .split .sp .spark{flex:1;min-width:80px;height:22px;}
 .split .sp b{font-weight:500;color:var(--fg2);min-width:28px;text-align:right;}
 .split tr.kw-new th{color:var(--alert);}
+/* 분류 계층: 중분류 행은 들여 쓰고 옅게 */
+tr.cat-sub>th{padding-left:16px !important;font-weight:500;color:var(--fg2);}
+.hm-sm li.cat-sub .sk{padding-left:12px;font-weight:500;color:var(--fg2);}
+.sub-mark{margin-right:4px;color:var(--fg3);font-weight:400;}
+.kcard.cat-sub{padding-left:22px;}
+.kcard.cat-sub h3{color:var(--fg2);}
 .split .ib{min-width:120px;}
 .yg{stroke:var(--seam);stroke-width:1;}
 .zg{stroke:var(--seam-s);stroke-width:1;stroke-dasharray:2 3;}

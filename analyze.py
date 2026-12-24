@@ -95,22 +95,66 @@ def hhi(counts) -> float:
 
 # --------------------------------------------------- 키워드 매칭
 
+ETC_LABEL = "기타"
+
+
+def _uniq(seq) -> list:
+    seen, out = set(), []
+    for t in seq:
+        if t and t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
 def load_keyword_groups() -> tuple:
-    """(집계용 그룹, 승인대기 목록). terms 만 집계에 쓴다."""
+    """(집계 단위, 승인대기 목록). terms 만 집계에 쓴다.
+
+    keywords.json 의 그룹은 대분류(parent 없음)와 중분류(parent = 대분류 id) 두 단계다.
+    집계 단위는 다음과 같다.
+    - 대분류: 자기 terms 와 모든 중분류 terms 를 합친 것 (중분류로 옮겨도 대분류 지표가 이어진다)
+    - 중분류: 자기 terms
+    - 기타: 중분류가 있는 대분류에서 아직 중분류에 넣지 않은 자기 terms (id 는 '<대분류 id>.etc')
+    단위마다 parent, level(1|2), path('대분류 › 중분류') 를 붙인다."""
     data = load_json(KEYWORDS_PATH, "keywords.json")
-    groups = []
+    raw = data["groups"]
     pending = {"candidates": [], "discovered": data.get("discovered") or []}
-    for g in data["groups"]:
-        terms = [t for t in (g.get("terms") or []) if t]
-        if not terms:
-            log.warning("그룹 '%s' 에 terms 가 없다 — 집계에서 제외한다", g.get("id"))
-            continue
-        groups.append({"id": g["id"], "label": g.get("label", g["id"]),
-                       "terms": terms})
+    tops = {g["id"] for g in raw if not g.get("parent")}
+    kids = defaultdict(list)
+    for g in raw:
+        if g.get("parent") in tops:
+            kids[g["parent"]].append(g)
         for c in g.get("candidates") or []:
             pending["candidates"].append({"group": g["id"], "term": c})
-    log.info("키워드 집계 대상: 그룹 %d개 / 표현 %d개 (승인 대기 %d + %d)",
-             len(groups), sum(len(g["terms"]) for g in groups),
+    groups = []
+    for g in raw:
+        if g.get("parent") in tops:
+            continue                       # 중분류는 대분류 아래에서 만든다
+        label = g.get("label", g["id"])
+        own = _uniq(g.get("terms") or [])
+        ch = kids.get(g["id"], [])
+        roll = _uniq(own + [t for c in ch for t in (c.get("terms") or [])])
+        if not roll:
+            log.warning("그룹 '%s' 에 terms 가 없다 — 집계에서 제외한다", g.get("id"))
+            continue
+        groups.append({"id": g["id"], "label": label, "path": label, "terms": roll,
+                       "parent": None, "level": 1, "children": len(ch)})
+        live = 0                           # 키워드가 있는 중분류 수
+        for c in ch:
+            ct = _uniq(c.get("terms") or [])
+            if not ct:
+                continue
+            live += 1
+            clabel = c.get("label", c["id"])
+            groups.append({"id": c["id"], "label": clabel, "path": "%s › %s" % (label, clabel),
+                           "terms": ct, "parent": g["id"], "level": 2})
+        if live and own:                   # 빈 중분류만 있으면 기타가 대분류와 같아 만들지 않는다
+            groups.append({"id": g["id"] + ".etc", "label": ETC_LABEL,
+                           "path": "%s › %s" % (label, ETC_LABEL), "terms": own,
+                           "parent": g["id"], "level": 2, "etc": True})
+    log.info("키워드 집계 대상: 단위 %d개 (대분류 %d) / 표현 %d개 (승인 대기 %d + %d)",
+             len(groups), sum(1 for g in groups if g["level"] == 1),
+             len({t for g in groups for t in g["terms"]}),
              len(pending["candidates"]), len(pending["discovered"]))
     return groups, pending
 
@@ -229,6 +273,7 @@ def keyword_metrics(conn, posts, groups: list, buckets: list) -> dict:
 
     post_by_uid = {p["uid"]: p for p in posts}
     labels = {g["id"]: g["label"] for g in groups}
+    unit = {g["id"]: g for g in groups}
 
     # 전체 가중 감성 평균 — 영향도의 기준선
     all_num = all_den = 0.0
@@ -272,9 +317,12 @@ def keyword_metrics(conn, posts, groups: list, buckets: list) -> dict:
         if avg is not None:
             impact = (avg - overall) * share * math.log1p(reaction)
 
+        u = unit.get(kid) or {}
         out[kid] = {
             "id": kid,
             "label": labels.get(kid, kid),
+            "path": u.get("path") or labels.get(kid, kid),   # '대분류 › 중분류'
+            "parent": u.get("parent"), "level": u.get("level", 1), "etc": bool(u.get("etc")),
             "mentions": len(rows),
             "share": share,
             "avg_sentiment": avg,
@@ -518,7 +566,7 @@ def coordination(conn, posts, comments, keyword_metrics_out: dict,
     for kid, m in keyword_metrics_out.items():
         if kid.startswith("__") or m["mentions"] < 5:
             continue
-        kw_conc.append((kid, m["label"], m["author_hhi"], m["mentions"]))
+        kw_conc.append((kid, m.get("path") or m["label"], m["author_hhi"], m["mentions"]))
     kw_conc.sort(key=lambda t: -t[2])
     pushed = [k for k in kw_conc if k[2] > conc_hhi * 2 and k[2] > 0.1]
 
@@ -645,7 +693,7 @@ def burst_timeline(posts, kw_metrics: dict, acfg: dict, groups: list,
 
 def _author_table(posts, authors: Counter, kw_metrics: dict, conn,
                   groups: list) -> list:
-    labels = {g["id"]: g["label"] for g in groups}
+    labels = {g["id"]: g.get("path") or g["label"] for g in groups}
     rows = []
     by_author = defaultdict(list)
     for p in posts:

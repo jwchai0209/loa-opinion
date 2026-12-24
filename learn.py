@@ -67,6 +67,13 @@ def validate_keywords(data) -> str:
             return "group['%s'].terms 가 list 가 아니다" % g.get("id")
         if "candidates" in g and not isinstance(g["candidates"], list):
             return "group['%s'].candidates 가 list 가 아니다" % g["id"]
+    tops = {g["id"] for g in groups if not g.get("parent")}
+    for g in groups:
+        par = g.get("parent")
+        if par is None:
+            continue
+        if par not in tops:
+            return "group['%s'].parent '%s' 가 대분류가 아니다 (분류는 대, 중 두 단계까지다)" % (g["id"], par)
     if "discovered" in data and not isinstance(data["discovered"], list):
         return "discovered 가 list 가 아니다"
     if "history" in data and not isinstance(data["history"], list):
@@ -513,46 +520,68 @@ def _record_group_history(keywords: dict, group_id: str, action: str, **extra) -
         {"group": group_id, "action": action, "at": now_str()[:16], **extra})
 
 
-def _label_taken(keywords: dict, label: str, except_id: str | None = None) -> dict | None:
+ETC_LABEL = "기타"   # analyze 의 '기타' 집계 단위와 겹치지 않게 중분류 이름으로 쓰지 않는다
+
+
+def _label_taken(keywords: dict, label: str, except_id: str | None = None,
+                 parent: str | None = None) -> dict | None:
+    """같은 층(대분류끼리, 또는 같은 대분류 아래 중분류끼리)에 같은 이름이 있으면 그 그룹."""
     key = label.strip().casefold()
     return next((g for g in keywords["groups"] if g["id"] != except_id
+                 and g.get("parent") == parent
                  and str(g.get("label") or g["id"]).strip().casefold() == key), None)
+
+
+def _label_error(keywords: dict, label: str, parent: str | None,
+                 except_id: str | None = None) -> str:
+    if not label or len(label) > GROUP_LABEL_MAX:
+        return "그룹 이름은 1~%d자다: %r" % (GROUP_LABEL_MAX, label)
+    if parent and label.casefold() == ETC_LABEL:
+        return "중분류 이름으로 '%s' 는 쓸 수 없다 (중분류에 안 넣은 키워드 칸 이름이다)" % ETC_LABEL
+    dup = _label_taken(keywords, label, except_id=except_id, parent=parent)
+    if dup is not None:
+        return "같은 %s에 같은 이름이 이미 있다: '%s' (id %s)" % (
+            "대분류 안" if parent else "대분류 목록", label, dup["id"])
+    return ""
 
 
 def _clean_label(label: str) -> str:
     return " ".join((label or "").split())
 
 
-def add_group(cfg: dict, label: str) -> bool:
-    """빈 그룹을 만든다. id 는 자동으로 만든다 (g + 시각). 같은 이름이 있으면 실패."""
+def add_group(cfg: dict, label: str, parent: str | None = None) -> bool:
+    """빈 그룹을 만든다. parent 를 주면 그 대분류 아래 중분류다. id 는 자동(g + 시각)."""
     label = _clean_label(label)
-    if not label or len(label) > GROUP_LABEL_MAX:
-        log.error("그룹 이름은 1~%d자다: %r", GROUP_LABEL_MAX, label)
-        return False
+    parent = parent or None
     keywords = load_json(KEYWORDS_PATH, "keywords.json")
-    dup = _label_taken(keywords, label)
-    if dup is not None:
-        log.error("같은 이름의 그룹이 이미 있다: '%s' (id %s)", label, dup["id"])
+    if parent is not None:
+        pg = next((g for g in keywords["groups"] if g["id"] == parent), None)
+        if pg is None or pg.get("parent"):
+            log.error("상위 분류 '%s' 가 대분류가 아니다 (분류는 대, 중 두 단계까지다)", parent)
+            return False
+    err = _label_error(keywords, label, parent)
+    if err:
+        log.error(err)
         return False
     ids = {g["id"] for g in keywords["groups"]}
     base = "g" + now_str()[:16].replace("-", "").replace(":", "").replace(" ", "")
     gid, i = base, 2
     while gid in ids:
         gid, i = "%s_%d" % (base, i), i + 1
-    keywords["groups"].append({"id": gid, "label": label, "terms": [], "candidates": []})
-    _record_group_history(keywords, gid, "added", label=label)
+    g = {"id": gid, "label": label, "terms": [], "candidates": []}
+    if parent:
+        g["parent"] = parent
+    keywords["groups"].append(g)
+    _record_group_history(keywords, gid, "added", label=label, **({"parent": parent} if parent else {}))
     atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
                       validator=validate_keywords)
-    log.info("그룹 '%s' (id %s) 를 만들었다", label, gid)
+    log.info("그룹 '%s' (id %s%s) 를 만들었다", label, gid, ", 상위 %s" % parent if parent else "")
     return True
 
 
 def rename_group(cfg: dict, group_id: str, label: str) -> bool:
     """그룹 이름만 바꾼다. id 와 키워드는 그대로라 지표가 이어진다."""
     label = _clean_label(label)
-    if not label or len(label) > GROUP_LABEL_MAX:
-        log.error("그룹 이름은 1~%d자다: %r", GROUP_LABEL_MAX, label)
-        return False
     keywords = load_json(KEYWORDS_PATH, "keywords.json")
     target = next((g for g in keywords["groups"] if g["id"] == group_id), None)
     if target is None:
@@ -562,9 +591,9 @@ def rename_group(cfg: dict, group_id: str, label: str) -> bool:
     if old == label:
         log.warning("그룹 %s 는 이미 이름이 '%s' 다", group_id, label)
         return False
-    dup = _label_taken(keywords, label, except_id=group_id)
-    if dup is not None:
-        log.error("같은 이름의 그룹이 이미 있다: '%s' (id %s)", label, dup["id"])
+    err = _label_error(keywords, label, target.get("parent"), except_id=group_id)
+    if err:
+        log.error(err)
         return False
     target["label"] = label
     _record_group_history(keywords, group_id, "renamed", old=old, label=label)
@@ -583,8 +612,15 @@ def delete_group(cfg: dict, group_id: str) -> bool:
     if target is None:
         log.error("그룹 '%s' 가 없다", group_id)
         return False
-    if len(keywords["groups"]) == 1:
-        log.error("마지막 남은 그룹 '%s' 는 지울 수 없다", group_id)
+    kids = [g for g in keywords["groups"] if g.get("parent") == group_id]
+    if kids:
+        log.error("그룹 '%s' 아래에 중분류 %d개가 있다. 중분류를 먼저 지운다: %s",
+                  group_id, len(kids), ", ".join(g.get("label") or g["id"] for g in kids))
+        return False
+    if target.get("parent"):
+        return _delete_subgroup(cfg, keywords, target)
+    if sum(1 for g in keywords["groups"] if not g.get("parent")) == 1:
+        log.error("마지막 남은 대분류 '%s' 는 지울 수 없다", group_id)
         return False
     terms = list(target.get("terms") or [])
     cands = list(target.get("candidates") or [])
@@ -610,6 +646,63 @@ def delete_group(cfg: dict, group_id: str) -> bool:
                       validator=validate_keywords)
     log.info("그룹 '%s' (id %s) 를 지웠다. 집계 키워드 %d개 제거, 신규 발견으로 %d개 돌려보냄",
              target.get("label") or group_id, group_id, len(terms), returned)
+    return True
+
+
+def _delete_subgroup(cfg: dict, keywords: dict, target: dict) -> bool:
+    """중분류를 지운다. 키워드와 후보는 대분류로 돌려보낸다 (대분류 '기타'가 된다, 집계는 이어진다)."""
+    parent = next(g for g in keywords["groups"] if g["id"] == target["parent"])
+    terms = list(target.get("terms") or [])
+    cands = list(target.get("candidates") or [])
+    keywords["groups"] = [g for g in keywords["groups"] if g["id"] != target["id"]]
+    pt = parent.setdefault("terms", [])
+    pt += [t for t in terms if t not in pt]
+    pc = parent.setdefault("candidates", [])
+    pc += [c for c in cands if c not in pc and c not in pt]
+    _record_group_history(keywords, target["id"], "deleted", label=target.get("label") or target["id"],
+                          parent=parent["id"], terms=terms, candidates=cands)
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("중분류 '%s' (id %s) 를 지웠다. 키워드 %d개, 후보 %d개를 대분류 %s 로 돌려보냈다",
+             target.get("label") or target["id"], target["id"], len(terms), len(cands), parent["id"])
+    return True
+
+
+def move_terms(cfg: dict, moves: list, group_id: str) -> bool:
+    """집계 중 키워드 여러 개를 다른 분류로 옮긴다. moves = [{"term", "from"}].
+    키워드는 집계에서 빠지지 않으므로 history(신규/삭제 표)에는 남기지 않고 group_history 에 남긴다.
+    하나라도 옮기면 True. 옮기지 못한 것은 사유를 로그에 남긴다."""
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    by_id = {g["id"]: g for g in keywords["groups"]}
+    target = by_id.get(group_id)
+    if target is None:
+        log.error("옮길 분류 '%s' 가 없다", group_id)
+        return False
+    tt = target.setdefault("terms", [])
+    moved, skipped = [], []
+    for mv in moves or []:
+        term, src = (mv or {}).get("term") or "", (mv or {}).get("from") or ""
+        g = by_id.get(src)
+        if g is None or term not in (g.get("terms") or []):
+            skipped.append("%s(%s 에 없음)" % (term, src))
+            continue
+        if src == group_id:
+            skipped.append("%s(이미 그 분류)" % term)
+            continue
+        g["terms"].remove(term)
+        if term not in tt:
+            tt.append(term)
+        moved.append({"term": term, "from": src})
+    if skipped:
+        log.warning("키워드 옮기기에서 건너뜀 %d건: %s", len(skipped), ", ".join(skipped))
+    if not moved:
+        log.error("옮긴 키워드가 없다 (대상 %s)", group_id)
+        return False
+    _record_group_history(keywords, group_id, "terms_moved", moves=moved)
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("키워드 %d개를 분류 %s 로 옮겼다: %s", len(moved), group_id,
+             ", ".join(m["term"] for m in moved))
     return True
 
 

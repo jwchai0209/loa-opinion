@@ -574,11 +574,18 @@ def _summary_facts(data):
         lines += ["  - 대표 글: %s%s (추천 %d, 댓글 %d, %s)" % (
                       ref(h), h["title"], h["recommends"], h["comments"], h["label"] or "미판정")
                   for h in t["hot"]]
-    kws = sorted(((k, v) for k, v in data["keywords"].items()
-                  if not k.startswith("__") and v["mentions"]),
-                 key=lambda kv: -kv[1]["mentions"])[:6]
-    lines += ["키워드 그룹 '%s': 언급 %d, 평균 감성 %s" % (
-                  v["label"], v["mentions"], f(v["avg_sentiment"])) for _, v in kws]
+    # 분류: 대분류 상위 6개, 각 대분류 아래 언급 많은 중분류 3개까지 ('대분류 › 중분류')
+    units = [(k, v) for k, v in data["keywords"].items() if not k.startswith("__") and v["mentions"]]
+    tops = sorted((kv for kv in units if not kv[1].get("parent")),
+                  key=lambda kv: -kv[1]["mentions"])[:6]
+    for k, v in tops:
+        lines.append("[분류] %s: 언급 %d, 평균 감성 %s" % (
+            v["label"], v["mentions"], f(v["avg_sentiment"])))
+        subs = sorted((sv for _, sv in units if sv.get("parent") == k and not sv.get("etc")),
+                      key=lambda sv: -sv["mentions"])[:3]
+        lines += ["  - %s: 언급 %d, 평균 감성 %s" % (
+                      sv.get("path") or sv["label"], sv["mentions"], f(sv["avg_sentiment"]))
+                  for sv in subs]
     lines.append("반복 표현: " + ", ".join(
         "%s(%d)" % (t["term"], t["count"]) for t in data["top_terms"][:10]))
     hot = sorted(data["top_posts"], key=lambda p: -(p["recommends"] * 2 + p["comments"]))[:5]
