@@ -88,7 +88,6 @@
         "보석패치",
         "무과금",
         "원대보석",
-        "원대",
         "보석가격",
         "골드거래",
         "보석시세",
@@ -122,7 +121,8 @@
         "골드수급",
         "레이드골드",
         "원정대보석",
-        "동료원정대"
+        "동료원정대",
+        "아바타상자"
       ]
     },
     {
@@ -142,7 +142,8 @@
         "싱글레이드",
         "싱글컨텐츠",
         "직업변경",
-        "월드보스"
+        "월드보스",
+        "아크부스트"
       ],
       "candidates": [
         "하드레이드",
@@ -276,7 +277,8 @@
         "패치",
         "명예",
         "확률조작",
-        "닉네임"
+        "닉네임",
+        "사람냄새"
       ]
     },
     {
@@ -289,13 +291,15 @@
         "전재학",
         "병탁",
         "재학",
-        "이병탁"
+        "이병탁",
+        "학디"
       ],
       "candidates": [
         "신창섭",
         "김창섭",
         "대병탁"
-      ]
+      ],
+      "parent": "ops"
     },
     {
       "id": "exit",
@@ -314,7 +318,8 @@
         "로아복귀",
         "산악회 복귀",
         "복귀혜택"
-      ]
+      ],
+      "parent": "ops"
     },
     {
       "id": "growth",
@@ -337,7 +342,8 @@
         "아이템레벨",
         "육성",
         "시너지",
-        "효율"
+        "효율",
+        "파괴석"
       ],
       "candidates": [
         "스펙업",
@@ -374,7 +380,8 @@
         "에스더의기운",
         "레벨컷",
         "유물각인서",
-        "가디언프론티어"
+        "가디언프론티어",
+        "원대"
       ]
     },
     {
@@ -417,37 +424,43 @@
       "id": "g202612241008",
       "label": "전투밸런스",
       "terms": [],
-      "candidates": []
+      "candidates": [],
+      "parent": "balance"
     },
     {
       "id": "g202612241008_2",
       "label": "보상밸런스",
       "terms": [],
-      "candidates": []
+      "candidates": [],
+      "parent": "balance"
     },
     {
       "id": "g202612241008_3",
       "label": "클래스밸런스",
       "terms": [],
-      "candidates": []
+      "candidates": [],
+      "parent": "balance"
     },
     {
       "id": "g202612241008_4",
       "label": "아바타",
       "terms": [],
-      "candidates": []
+      "candidates": [],
+      "parent": "monetize"
     },
     {
       "id": "g202612241008_5",
       "label": "패키지",
       "terms": [],
-      "candidates": []
+      "candidates": [],
+      "parent": "monetize"
     },
     {
       "id": "g202612241008_6",
       "label": "프레스티지(마일리지)",
       "terms": [],
-      "candidates": []
+      "candidates": [],
+      "parent": "monetize"
     }
   ],
   "discovered": [
@@ -1322,12 +1335,6 @@
       "first_seen": "2026-11-09 16:09:45"
     },
     {
-      "term": "파괴석",
-      "n": 19,
-      "avg_sentiment": -0.011,
-      "first_seen": "2026-11-07 18:22:02"
-    },
-    {
       "term": "기술",
       "n": 19,
       "avg_sentiment": 0.026,
@@ -1586,10 +1593,10 @@
       "first_seen": "2026-11-20 20:41:23"
     },
     {
-      "term": "사람냄새",
+      "term": "2관",
       "n": 14,
-      "avg_sentiment": -0.143,
-      "first_seen": "2026-12-23 23:35:00"
+      "avg_sentiment": -0.007,
+      "first_seen": "2026-11-15 08:15:06"
     },
     {
       "term": "탁디",
@@ -1628,12 +1635,6 @@
       "first_seen": "2026-11-11 09:20:00"
     },
     {
-      "term": "학디",
-      "n": 11,
-      "avg_sentiment": -0.155,
-      "first_seen": "2026-12-05 04:10:26"
-    },
-    {
       "term": "재획",
       "n": 11,
       "avg_sentiment": -0.1,
@@ -1650,6 +1651,18 @@
       "n": 11,
       "avg_sentiment": -0.082,
       "first_seen": "2026-12-18 18:18:18"
+    },
+    {
+      "term": "모험가 의뢰",
+      "n": 11,
+      "avg_sentiment": -0.091,
+      "first_seen": "2026-12-21 23:35:43"
+    },
+    {
+      "term": "조롱",
+      "n": 10,
+      "avg_sentiment": -0.14,
+      "first_seen": "2026-12-16 13:25:23"
     }
   ],
   "history": [
@@ -2222,6 +2235,24 @@
       "group": "oldcontent",
       "action": "added",
       "at": "2026-12-23 21:08"
+    },
+    {
+      "term": "학디",
+      "group": "people",
+      "action": "added",
+      "at": "2026-12-24 16:08"
+    },
+    {
+      "term": "아크부스트",
+      "group": "content",
+      "action": "added",
+      "at": "2026-12-24 16:08"
+    },
+    {
+      "term": "파괴석",
+      "group": "growth",
+      "action": "added",
+      "at": "2026-12-24 16:08"
     }
   ],
   "group_history": [
@@ -2260,6 +2291,70 @@
       "action": "added",
       "at": "2026-12-24 10:08",
       "label": "프레스티지(마일리지)"
+    },
+    {
+      "group": "g202612241008",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "전투밸런스",
+      "old_parent": null,
+      "parent": "balance"
+    },
+    {
+      "group": "g202612241008_2",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "보상밸런스",
+      "old_parent": null,
+      "parent": "balance"
+    },
+    {
+      "group": "g202612241008_3",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "클래스밸런스",
+      "old_parent": null,
+      "parent": "balance"
+    },
+    {
+      "group": "g202612241008_4",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "아바타",
+      "old_parent": null,
+      "parent": "monetize"
+    },
+    {
+      "group": "g202612241008_5",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "패키지",
+      "old_parent": null,
+      "parent": "monetize"
+    },
+    {
+      "group": "g202612241008_6",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "프레스티지(마일리지)",
+      "old_parent": null,
+      "parent": "monetize"
+    },
+    {
+      "group": "exit",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "이탈",
+      "old_parent": null,
+      "parent": "ops"
+    },
+    {
+      "group": "people",
+      "action": "reparented",
+      "at": "2026-12-24 16:08",
+      "label": "인물",
+      "old_parent": null,
+      "parent": "ops"
     }
   ]
 }
