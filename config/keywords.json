@@ -95,25 +95,15 @@
       "id": "content",
       "label": "신규 콘텐츠",
       "terms": [
-        "에스더리더",
         "레이드",
         "신규",
         "업데이트",
         "업뎃",
-        "던전",
-        "싱글",
-        "에스더",
-        "블레이드",
-        "싱글모드",
-        "싱글레이드",
-        "싱글컨텐츠",
         "직업변경",
         "월드보스",
         "아크부스트",
-        "동료원정대",
         "프론티어",
         "가디언프론티어",
-        "동료 시스템",
         "단계"
       ],
       "candidates": [
@@ -172,7 +162,8 @@
         "익스카제",
         "벨가하드",
         "파견",
-        "스타일북"
+        "스타일북",
+        "세르카"
       ],
       "candidates": [
         "하드웨어",
@@ -202,7 +193,6 @@
         "소통",
         "8주년",
         "로아온",
-        "세르카",
         "라방",
         "나이스단",
         "방송",
@@ -217,7 +207,6 @@
         "대기열",
         "쇼케이스",
         "프로모션",
-        "바이럴",
         "피방보상",
         "사료"
       ],
@@ -294,7 +283,8 @@
         "로아복귀",
         "산악회 복귀",
         "복귀혜택",
-        "복귀율"
+        "복귀율",
+        "복귀자"
       ],
       "parent": "ops"
     },
@@ -488,14 +478,24 @@
     {
       "id": "g202612250108_3",
       "label": "싱글 레이드",
-      "terms": [],
+      "terms": [
+        "싱글",
+        "던전",
+        "싱글모드",
+        "싱글레이드",
+        "싱글컨텐츠"
+      ],
       "candidates": [],
       "parent": "content"
     },
     {
       "id": "g202612250108_4",
       "label": "동료 원정대",
-      "terms": [],
+      "terms": [
+        "동료원정대",
+        "동료 시스템",
+        "에스더"
+      ],
       "candidates": [],
       "parent": "content"
     },
@@ -509,7 +509,9 @@
     {
       "id": "g202612250108_6",
       "label": "에스더 리더",
-      "terms": [],
+      "terms": [
+        "에스더리더"
+      ],
       "candidates": [],
       "parent": "content"
     },
@@ -540,7 +542,8 @@
       "id": "g202612250108_10",
       "label": "바이럴",
       "terms": [
-        "스트리머"
+        "스트리머",
+        "바이럴"
       ],
       "candidates": [],
       "parent": "content"
@@ -793,6 +796,20 @@
       "terms": [],
       "candidates": [],
       "parent": "balance"
+    },
+    {
+      "id": "g202612250608",
+      "label": "가디언 프론티어",
+      "terms": [],
+      "candidates": [],
+      "parent": "content"
+    },
+    {
+      "id": "g202612250608_2",
+      "label": "이슈키워드",
+      "terms": [],
+      "candidates": [],
+      "parent": "ops"
     }
   ],
   "discovered": [
@@ -1943,6 +1960,12 @@
       "first_seen": "2026-12-05 11:28:33"
     },
     {
+      "term": "셀피",
+      "n": 14,
+      "avg_sentiment": 0.1,
+      "first_seen": "2026-11-14 08:13:09"
+    },
+    {
       "term": "월정액",
       "n": 13,
       "avg_sentiment": -0.046,
@@ -1977,6 +2000,18 @@
       "n": 10,
       "avg_sentiment": 0.13,
       "first_seen": "2026-12-23 19:37:42"
+    },
+    {
+      "term": "우편",
+      "n": 10,
+      "avg_sentiment": -0.37,
+      "first_seen": "2026-12-02 07:32:28"
+    },
+    {
+      "term": "특성비",
+      "n": 10,
+      "avg_sentiment": -0.07,
+      "first_seen": "2026-11-14 15:22:58"
     }
   ],
   "history": [
@@ -3352,6 +3387,124 @@
         {
           "term": "골드시세",
           "from": "monetize"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_3",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "싱글",
+          "from": "content"
+        },
+        {
+          "term": "던전",
+          "from": "content"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_3",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "싱글모드",
+          "from": "content"
+        },
+        {
+          "term": "싱글레이드",
+          "from": "content"
+        },
+        {
+          "term": "싱글컨텐츠",
+          "from": "content"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_36",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "블레이드",
+          "from": "content"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_4",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "동료원정대",
+          "from": "content"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_4",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "동료 시스템",
+          "from": "content"
+        },
+        {
+          "term": "에스더",
+          "from": "content"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_6",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "에스더리더",
+          "from": "content"
+        }
+      ]
+    },
+    {
+      "group": "g202612250608",
+      "action": "added",
+      "at": "2026-12-25 06:08",
+      "label": "가디언 프론티어",
+      "parent": "content"
+    },
+    {
+      "group": "g202612250608_2",
+      "action": "added",
+      "at": "2026-12-25 06:08",
+      "label": "이슈키워드",
+      "parent": "ops"
+    },
+    {
+      "group": "oldcontent",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "세르카",
+          "from": "ops"
+        }
+      ]
+    },
+    {
+      "group": "g202612250108_10",
+      "action": "terms_moved",
+      "at": "2026-12-25 06:08",
+      "moves": [
+        {
+          "term": "바이럴",
+          "from": "ops"
         }
       ]
     }
