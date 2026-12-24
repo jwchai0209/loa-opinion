@@ -649,6 +649,53 @@ def delete_group(cfg: dict, group_id: str) -> bool:
     return True
 
 
+def reparent_group(cfg: dict, group_id: str, parent: str | None) -> bool:
+    """분류의 위치를 바꾼다. parent 가 대분류 id 면 그 아래 중분류로, None 이면 대분류로 올린다.
+    id 와 키워드는 그대로라 그 분류 자신의 지표는 이어지고, 상위 대분류 합산만 바뀐다.
+    중분류가 있는 대분류는 다른 대분류 아래로 옮기지 않는다 (세 단계가 된다)."""
+    parent = parent or None
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    by_id = {g["id"]: g for g in keywords["groups"]}
+    target = by_id.get(group_id)
+    if target is None:
+        log.error("분류 '%s' 가 없다", group_id)
+        return False
+    old = target.get("parent") or None
+    if old == parent:
+        log.warning("분류 %s 는 이미 그 위치다", group_id)
+        return False
+    if parent is not None:
+        pg = by_id.get(parent)
+        if pg is None or pg.get("parent") or parent == group_id:
+            log.error("새 상위 분류 '%s' 가 대분류가 아니다", parent)
+            return False
+        kids = [g for g in keywords["groups"] if g.get("parent") == group_id]
+        if kids:
+            log.error("분류 '%s' 아래에 중분류 %d개가 있어 다른 대분류 아래로 옮길 수 없다 "
+                      "(세 단계가 된다). 중분류를 먼저 옮기거나 지운다", group_id, len(kids))
+            return False
+    if parent is not None and old is None and \
+            sum(1 for g in keywords["groups"] if not g.get("parent")) == 1:
+        log.error("마지막 남은 대분류 '%s' 는 중분류로 옮길 수 없다", group_id)
+        return False
+    label = str(target.get("label") or group_id)
+    err = _label_error(keywords, label, parent, except_id=group_id)
+    if err:
+        log.error("위치를 바꿀 수 없다: %s", err)
+        return False
+    if parent is None:
+        target.pop("parent", None)
+    else:
+        target["parent"] = parent
+    _record_group_history(keywords, group_id, "reparented", label=label,
+                          old_parent=old, parent=parent)
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("분류 '%s' (id %s) 의 위치를 바꿨다: %s → %s", label, group_id,
+             old or "대분류", parent or "대분류")
+    return True
+
+
 def _delete_subgroup(cfg: dict, keywords: dict, target: dict) -> bool:
     """중분류를 지운다. 키워드와 후보는 대분류로 돌려보낸다 (대분류 '기타'가 된다, 집계는 이어진다)."""
     parent = next(g for g in keywords["groups"] if g["id"] == target["parent"])

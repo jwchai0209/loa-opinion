@@ -1,9 +1,10 @@
 // 결정 API 공용 도우미. 비밀값은 Cloudflare 비밀값(env)에서만 읽는다.
 export const KINDS = ["add", "move", "delete", "remove", "group_add", "group_rename", "group_delete",
-  "terms_move"];
+  "terms_move", "group_reparent"];
 // 그룹 결정은 term 자리에 그룹 이름을, group 자리에 그룹 id 를 싣는다.
 // group_add 의 group 은 상위 대분류 id(중분류를 만들 때만). terms_move 는 moves=[{term, from}] 와 대상 group.
-export const GROUP_KINDS = ["group_add", "group_rename", "group_delete", "terms_move"];
+// group_reparent 는 group(옮길 분류 id)과 parent(새 상위 대분류 id, 빈 값이면 대분류로)를 싣는다.
+export const GROUP_KINDS = ["group_add", "group_rename", "group_delete", "terms_move", "group_reparent"];
 export const MOVES_MAX = 200;
 export const GROUP_LABEL_MAX = 20;
 export const PREFIX = "pending:";

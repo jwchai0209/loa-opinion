@@ -64,6 +64,8 @@ def apply_decision(cfg: dict, d: dict) -> bool:
     # 그룹 결정: term 자리에 그룹 이름(label)이, group 자리에 그룹 id 가 온다
     if kind == "group_add":
         return learn_mod.add_group(cfg, term, group or None)   # group 이 있으면 그 대분류 아래 중분류
+    if kind == "group_reparent":   # parent 가 빈 값이면 대분류로 올린다
+        return learn_mod.reparent_group(cfg, group, d.get("parent") or None)
     if kind == "terms_move":
         return learn_mod.move_terms(cfg, d.get("moves") or [], group)
     if kind == "group_rename":

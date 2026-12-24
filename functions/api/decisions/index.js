@@ -48,7 +48,10 @@ export async function onRequestPost({ request, env }) {
   }
   if ((kind === "group_add" || kind === "group_rename") && term.length > GROUP_LABEL_MAX)
     return json({ error: "그룹 이름은 1~" + GROUP_LABEL_MAX + "자" }, 400);
-  const needGroup = ["add", "move", "group_rename", "group_delete", "terms_move"].includes(kind);
+  const needGroup = ["add", "move", "group_rename", "group_delete", "terms_move", "group_reparent"].includes(kind);
+  const parent = body && typeof body.parent === "string" ? body.parent.trim() : "";
+  if (kind === "group_reparent" && (parent.length > 40 || parent === group))
+    return json({ error: "새 상위 분류가 올바르지 않다" }, 400);
   if (needGroup && (!group || group.length > 40))
     return json({ error: kind + " 는 group 이 필요하다" }, 400);
   if (kind === "group_add" && group.length > 40) return json({ error: "상위 분류 id 가 너무 길다" }, 400);
@@ -57,6 +60,7 @@ export async function onRequestPost({ request, env }) {
   const keepGroup = needGroup || (kind === "group_add" && group);
   const rec = { id, kind, term: moves ? moves.length + "개 키워드" : term, group: keepGroup ? group : "", at };
   if (moves) rec.moves = moves;
+  if (kind === "group_reparent") rec.parent = parent;
   if (isGroup) rec.target = "group";
   await env.DECISIONS.put(PREFIX + at + ":" + id, JSON.stringify(rec));
   return json({ ok: true, decision: rec }, 201);

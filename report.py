@@ -1139,14 +1139,23 @@ def render_keywords(data) -> str:
         nk = len(kids.get(gid, [])) if level == 1 else 0
         own = len(g.get("terms") or [])
         name = ('<span class="sub-mark" aria-hidden="true">└</span>%s' % _esc(lbl)) if level == 2 else _esc(lbl)
+        cur_par = g.get("parent") or ""
+        loc = '<option value=""%s>대분류로</option>' % (" selected" if not cur_par else "") + "".join(
+            '<option value="%s"%s>%s 아래</option>' % (
+                _esc(t["id"]), " selected" if t["id"] == cur_par else "", _esc(lab[t["id"]]))
+            for t in tops if t["id"] != gid)
         return ('<tr%s><th scope="row">%s</th><td class="tnum">%d</td><td class="tnum">%d</td>'
-                '<td class="acts"><input class="gname" type="text" maxlength="20" value="%s" aria-label="%s 새 이름">'
+                '<td class="acts"><select class="gloc" aria-label="%s 위치">%s</select>'
+                '<button type="button" class="cp" data-act="group_reparent" data-group="%s" data-label="%s" '
+                'data-parent="%s" data-kids="%d">위치 바꾸기</button> '
+                '<input class="gname" type="text" maxlength="20" value="%s" aria-label="%s 새 이름">'
                 '<button type="button" class="cp" data-act="group_rename" data-group="%s" data-label="%s" '
                 'data-parent="%s">이름 바꾸기</button>'
                 '<button type="button" class="cp del" data-act="group_delete" data-group="%s" data-label="%s" '
                 'data-parent="%s" data-parent-label="%s" data-n="%d" data-kids="%d">분류 삭제</button>'
                 '<span class="rs" aria-live="polite"></span></td></tr>' % (
                     ' class="cat-sub"' if level == 2 else "", name, own, ncand.get(gid, 0),
+                    _esc(lbl), loc, _esc(gid), _esc(lbl), _esc(cur_par), nk,
                     _esc(lbl), _esc(lbl), _esc(gid), _esc(lbl), _esc(g.get("parent") or ""),
                     _esc(gid), _esc(lbl), _esc(g.get("parent") or ""),
                     _esc(lab.get(g.get("parent"), "")), own, nk))
@@ -1159,7 +1168,9 @@ def render_keywords(data) -> str:
         '<p class="lede">대분류와 그 아래 중분류를 추가하고, 이름을 바꾸거나 지운다. 이름을 바꿔도 분류 안 키워드와 '
         '지표는 이어진다. 중분류를 지우면 그 키워드와 후보는 대분류로 돌아가 기타가 된다(집계는 이어진다). '
         '대분류를 지우면 그 집계 키워드는 집계에서 빠지고, 키워드와 후보는 신규 발견으로 돌아간다. 중분류가 있는 '
-        '대분류는 중분류를 먼저 지운다. 적용은 매시 7분 정시 실행 때다.</p>'
+        '대분류는 중분류를 먼저 지운다. <b>위치 바꾸기</b>로 대분류를 다른 대분류 아래 중분류로 옮기거나, '
+        '중분류를 대분류로 올린다. 옮긴 분류의 키워드와 지표는 그대로 이어지고 상위 대분류 합산만 바뀐다. '
+        '적용은 매시 7분 정시 실행 때다.</p>'
         '<p class="gadd"><select class="gpar" aria-label="추가할 위치">%s</select>'
         '<input class="gname" type="text" maxlength="20" placeholder="새 분류 이름 (20자까지)" '
         'aria-label="새 분류 이름"><button type="button" class="cp" data-act="group_add">분류 추가</button>'
@@ -1247,7 +1258,7 @@ gf=document.getElementById('gate-f'),pw=document.getElementById('gate-pw'),
 ok=document.getElementById('gate-ok'),gm=document.getElementById('gate-msg'),
 out=document.getElementById('gate-out'),unlocked=false,busy=false,
 NAMES={add:'추가',move:'이동','delete':'삭제',remove:'제거',
-group_add:'추가',group_rename:'이름 바꾸기',group_delete:'삭제',terms_move:'옮기기'},
+group_add:'추가',group_rename:'이름 바꾸기',group_delete:'삭제',terms_move:'옮기기',group_reparent:'위치 바꾸기'},
 GL=(function(){var el=document.getElementById('groups');try{return JSON.parse(el.getAttribute('data-labels'))||{};}catch(x){return {};}})();
 function norm(v){return (v||'').replace(/\s+/g,' ').replace(/^ | $/g,'');}
 function taken(v,except,par){var L=GL[par||'']||[],k=v.toLowerCase();
@@ -1258,7 +1269,7 @@ document.body.className=open?'':'locked';}
 function up(el,sel){while(el&&el.nodeType===1){var m=el.matches||el.webkitMatchesSelector||el.msMatchesSelector;
 if(m&&m.call(el,sel))return el;el=el.parentNode;}return null;}
 function toGate(){if(gate.scrollIntoView)gate.scrollIntoView();if(pw&&!pw.hidden)pw.focus();}
-function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp,select.gpar,select.mvto,input.gname');
+function setBtns(cell,dis){var bs=cell.querySelectorAll('button.cp,select.grp,select.gpar,select.gloc,select.mvto,input.gname');
 for(var i=0;i<bs.length;i++)bs[i].disabled=dis;}
 function picked(block){var a=block.querySelectorAll('input.pick'),r=[];for(var i=0;i<a.length;i++)if(a[i].checked&&!a[i].disabled)r.push(a[i]);return r;}
 function recount(block){var n=picked(block).length,el=block.querySelector('.mv-n');if(el)el.textContent='선택 '+n+'개';}
@@ -1307,6 +1318,13 @@ if(par&&v==='기타'){say('중분류 이름으로 "기타" 는 쓸 수 없다. �
 if(act==='group_rename'&&v===cur){say('지금 이름과 같다. 새 이름을 입력한 뒤 누른다.','err');inp.focus();return;}
 if(taken(v,act==='group_rename'?cur:null,par)){say('같은 '+(par?'대분류 안에':'대분류 목록에')+' "'+v+'" 이 이미 있다. 다른 이름을 쓴다.','err');inp.focus();return;}
 t=v;what=act==='group_add'?(par?'중분류 "'+v+'" ':'대분류 "'+v+'" '):'분류 "'+cur+'" → "'+v+'" ';}
+else if(act==='group_reparent'){var ls=cell.querySelector('select.gloc'),np=ls?ls.value:'',npTxt=ls?ls.options[ls.selectedIndex].text.replace(/ 아래$/,''):'',nk2=+(b.getAttribute('data-kids')||0);
+if(np===par){say('지금 위치와 같다. 옮길 위치를 고른 뒤 누른다.','err');ls.focus();return;}
+if(np&&nk2>0){say('"'+cur+'" 아래에 중분류 '+nk2+'개가 있어 다른 대분류 아래로 옮길 수 없다. 중분류를 먼저 옮기거나 지운다.','err');return;}
+if(np&&!par&&(GL['']||[]).length<=1){say('마지막 남은 대분류는 중분류로 옮길 수 없다.','err');return;}
+if(np&&cur==='기타'){say('중분류 이름으로 "기타" 는 쓸 수 없다. 이름을 먼저 바꾼다.','err');return;}
+if(taken(cur,null,np)){say('옮길 위치에 같은 이름 "'+cur+'" 이 이미 있다. 이름을 먼저 바꾼다.','err');return;}
+t=cur;body={kind:act,term:cur,group:g,parent:np};what='분류 "'+cur+'" 를 '+(np?'"'+npTxt+'" 아래 중분류로 ':'대분류로 ');}
 else{var nk=+(b.getAttribute('data-kids')||0);
 if(nk>0){say('대분류 "'+cur+'" 아래에 중분류 '+nk+'개가 있다. 중분류를 먼저 지운다.','err');return;}
 if(b.getAttribute('data-armed')!=='1'){b.setAttribute('data-armed','1');b.textContent='한 번 더 눌러 삭제';
@@ -1328,6 +1346,7 @@ setBtns(cell,false);if(rs)rs.textContent='접수됨: '+moved.length+'개';recoun
 if(act==='group_add'){(GL[par]=GL[par]||[]).push(t);cell.querySelector('input.gname').value='';setBtns(cell,false);
 if(rs)rs.textContent='접수됨: '+t;return;}
 if(act==='group_rename'){(GL[par]=GL[par]||[]).push(t);}
+if(act==='group_reparent'){(GL[np]=GL[np]||[]).push(cur);}
 if(rs)rs.textContent='접수됨 ('+NAMES[act]+')';cell.className+=' sent';return;}
 setBtns(cell,false);
 if(r.status===401){lock(false,'비밀번호 확인이 풀렸다. 다시 확인한다.');say('보내지 못했다: 비밀번호 확인이 풀렸다. 위에서 다시 확인한다.','err');toGate();return;}
