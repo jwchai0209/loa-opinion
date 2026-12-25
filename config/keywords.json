@@ -453,7 +453,9 @@
         "크리스탈",
         "골드시세"
       ],
-      "candidates": [],
+      "candidates": [
+        "동료패키지"
+      ],
       "parent": "monetize"
     },
     {
@@ -2010,10 +2012,10 @@
       "first_seen": "2026-11-09 21:16:50"
     },
     {
-      "term": "바다",
-      "n": 10,
-      "avg_sentiment": 0.02,
-      "first_seen": "2026-11-07 09:14:46"
+      "term": "스킬창",
+      "n": 11,
+      "avg_sentiment": -0.027,
+      "first_seen": "2026-11-15 01:16:30"
     }
   ],
   "history": [
