@@ -423,7 +423,9 @@
         "골드",
         "보석"
       ],
-      "candidates": [],
+      "candidates": [
+        "주간"
+      ],
       "parent": "balance"
     },
     {
