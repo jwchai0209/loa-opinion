@@ -446,7 +446,9 @@
         "골드획득",
         "일숙보상"
       ],
-      "candidates": [],
+      "candidates": [
+        "골드러시"
+      ],
       "parent": "balance"
     },
     {
@@ -1348,6 +1350,12 @@
       "first_seen": "2026-11-07 11:21:32"
     },
     {
+      "term": "다캐릭단",
+      "n": 23,
+      "avg_sentiment": 0.017,
+      "first_seen": "2026-11-07 07:10:25"
+    },
+    {
       "term": "쵸비",
       "n": 22,
       "avg_sentiment": -0.027,
@@ -2048,12 +2056,6 @@
       "n": 13,
       "avg_sentiment": -0.262,
       "first_seen": "2026-12-02 08:15:35"
-    },
-    {
-      "term": "인방글",
-      "n": 13,
-      "avg_sentiment": -0.062,
-      "first_seen": "2026-11-10 09:20:50"
     }
   ],
   "history": [
