@@ -520,7 +520,9 @@
         "싱글레이드",
         "싱글컨텐츠"
       ],
-      "candidates": [],
+      "candidates": [
+        "싱글유저"
+      ],
       "parent": "content"
     },
     {
@@ -2043,10 +2045,10 @@
       "first_seen": "2026-11-13 14:21:42"
     },
     {
-      "term": "나메컷",
-      "n": 12,
-      "avg_sentiment": -0.017,
-      "first_seen": "2026-11-15 11:17:50"
+      "term": "블라인드",
+      "n": 13,
+      "avg_sentiment": -0.262,
+      "first_seen": "2026-12-02 08:15:35"
     }
   ],
   "history": [
