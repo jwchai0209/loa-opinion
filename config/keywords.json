@@ -1455,12 +1455,6 @@
       "first_seen": "2026-11-07 23:20:51"
     },
     {
-      "term": "NPC",
-      "n": 21,
-      "avg_sentiment": -0.014,
-      "first_seen": "2026-11-09 15:10:09"
-    },
-    {
       "term": "소설",
       "n": 21,
       "avg_sentiment": -0.005,
@@ -2041,6 +2035,12 @@
       "n": 14,
       "avg_sentiment": -0.093,
       "first_seen": "2026-11-13 14:21:42"
+    },
+    {
+      "term": "NPC",
+      "n": 10,
+      "avg_sentiment": -0.39,
+      "first_seen": "2026-11-09 15:10:09"
     }
   ],
   "history": [
