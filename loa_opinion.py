@@ -393,6 +393,12 @@ def _add_reaction_context(conn, queue, posts, cmts) -> None:
                 (titles.get(c["uid"]) or "")[:30])
 
 
+def person_terms(cfg) -> dict:
+    """인물 중점 주제(report.focus_topics 의 person: true)의 표현 → 인물 이름."""
+    return {t: f["label"] for f in (cfg.get("report") or {}).get("focus_topics") or []
+            if f.get("person") for t in f.get("terms") or []}
+
+
 def do_analyze(conn, cfg, *, start, end, reanalyze=False, use_llm=True,
                do_learn=True):
     import sentiment
@@ -406,20 +412,37 @@ def do_analyze(conn, cfg, *, start, end, reanalyze=False, use_llm=True,
     log.info("감성 판정 대상: 글 %d, 댓글 %d (재분석=%s)",
              len(posts), len(cmts), reanalyze)
 
+    # 제목에 인물 이름이 든 글은 본문까지 읽혀 LLM 이 늘 다시 본다. 인물을 빌린 비꼼, 인물과
+    # 무관한 글이 인물 부정으로 잡히지 않게, 그 글이 실제로 그 인물 이야기인지(person_rel)도 받는다
+    persons = person_terms(cfg)
+    seen = {p["uid"] for p in posts}
+    recheck = [p for p in store.person_recheck_posts(conn, s, e, list(persons)) if p["uid"] not in seen]
+    if recheck:
+        log.info("인물 확인 재판정: 이미 판정한 글 %d건 (제목에 인물 이름, 인물 확인 전)", len(recheck))
+    recheck_ids = {p["uid"] for p in recheck}
+    posts = list(posts) + recheck
+    p_chars = cfg["sentiment"].get("person_body_chars", 600)
+
     results = []
     llm_queue = []
     for p in posts:
+        person = next((lab for t, lab in persons.items() if t in (p["title"] or "")), None)
         text = p["title"] or ""
         if p["body"]:
-            text = "%s %s" % (text, p["body"][:cfg["sentiment"]["body_excerpt_chars"]])
+            n = p_chars if person else cfg["sentiment"]["body_excerpt_chars"]
+            text = "%s %s" % (text, p["body"][:n])
         v = sentiment.score_text(text, lex, cfg)
         off = sentiment.is_offtopic(p["title"], cfg)  # 본문은 "롤+로아" 같은 곁가지 언급이 많아 제목만 본다
         results.append({"target_type": "post", "target_id": p["uid"],
                         "label": v.label, "score": v.score, "engine": "lexicon",
                         "confidence": v.confidence, "offtopic": off,
-                        "matched": ",".join(v.matched) or None})
-        if v.needs_llm and not off:
-            llm_queue.append({"id": p["uid"], "text": text, "kind": "post"})
+                        "matched": ",".join(v.matched) or None,
+                        "_recheck": p["uid"] in recheck_ids})
+        if (v.needs_llm or person) and not off:
+            q = {"id": p["uid"], "text": text, "kind": "post"}
+            if person:
+                q.update(person=person, excerpt=p_chars + 60)
+            llm_queue.append(q)
 
     for c in cmts:
         v = sentiment.score_text(c["body"] or "", lex, cfg)
@@ -445,7 +468,7 @@ def do_analyze(conn, cfg, *, start, end, reanalyze=False, use_llm=True,
     if use_llm and len(llm_queue) > cap:
         # 미판정 글이 몰리면(backfill 직후 등) 정시 run 이 스케줄러 시간 제한(40분)에 걸려
         # 강제 종료되고 판정 결과까지 잃는다 — 상한을 넘는 건은 사전 결과로 확정한다
-        llm_queue.sort(key=lambda q: q["kind"] != "post")
+        llm_queue.sort(key=lambda q: (q["kind"] != "post", not q.get("person")))
         log.warning("LLM 재판정 대상 %d건이 상한 %d건을 넘는다 — 글 우선 %d건만 재판정하고 "
                     "나머지 %d건은 사전 결과로 확정한다",
                     len(llm_queue), cap, cap, len(llm_queue) - cap)
@@ -456,6 +479,8 @@ def do_analyze(conn, cfg, *, start, end, reanalyze=False, use_llm=True,
         stats["degraded_reason"] = "llm_disabled_by_flag"
         log.warning("--no-llm 이므로 애매한 %d건을 사전 결과로 확정한다", len(llm_queue))
 
+    # 인물 확인 재판정 글은 LLM 이 실제로 다시 본 것만 저장한다 (실패하면 기존 판정을 둔다)
+    results = [r for r in results if not r.pop("_recheck", False) or r["engine"] == "llm"]
     store.save_sentiment(conn, results)
     log.info("감성 저장 완료: %d건 (사전 %d, LLM %d)",
              len(results), len(results) - stats["llm"], stats["llm"])
@@ -499,6 +524,7 @@ def _run_llm(conn, cfg, queue, results, do_learn) -> dict:
 
     by_key = {(r["target_type"], r["target_id"]): r for r in results}
     kind_of = {q["id"]: q["kind"] for q in queue}
+    person_ids = {q["id"] for q in queue if q.get("person")}
     applied = {}
     buckets = {}
     for target_id, v in verdicts.items():
@@ -508,6 +534,8 @@ def _run_llm(conn, cfg, queue, results, do_learn) -> dict:
             continue
         row.update(label=v["label"], score=v["score"], engine="llm",
                    confidence=0.9, offtopic=v["offtopic"])
+        if target_id in person_ids and key[0] == "post":
+            row["person_rel"] = None if v.get("about") is None else int(v["about"])
         applied[target_id] = v
 
     unapplied = {q["id"] for q in queue} - set(verdicts)
@@ -568,9 +596,17 @@ def _summary_facts(data):
                  f(cur["delta"]), cur["pos"], cur["neu"], cur["neg"])]
     for t in data.get("focus") or []:
         # 요약은 최근 3시간 분석으로 쓰므로 '최근 n시간 건수'를 따로 주지 않는다 (같은 말이 겹친다)
-        lines.append("[중점 주제] %s: 관련 글 %d건, 긍정 %d / 중립 %d / 부정 %d, "
-                     "평균 감성 %s" % (t["label"], t["posts"],
-                                    t["pos"], t["neu"], t["neg"], f(t["avg_sentiment"])))
+        if t.get("person"):
+            lines.append("[중점 주제] %s (인물 확인): 관련 글 %d건 (구간 글의 %.0f%%), 긍정 %d / 중립 %d / "
+                         "부정 %d, 평균 감성 %s. 제목에 이름이 든 글 %d건 중 인물과 무관하거나 다른 대상을 "
+                         "비꼰 글 %d건은 뺐다" % (
+                             t["label"], t["posts"], 100 * t["posts"] / max(1, tot["posts"]),
+                             t["pos"], t["neu"], t["neg"], f(t["avg_sentiment"]),
+                             t["titled"], t["excluded"]))
+        else:
+            lines.append("[중점 주제] %s: 관련 글 %d건, 긍정 %d / 중립 %d / 부정 %d, "
+                         "평균 감성 %s" % (t["label"], t["posts"],
+                                        t["pos"], t["neu"], t["neg"], f(t["avg_sentiment"])))
         lines += ["  - 대표 글: %s%s (추천 %d, 댓글 %d, %s)" % (
                       ref(h), h["title"], h["recommends"], h["comments"], h["label"] or "미판정")
                   for h in t["hot"]]
@@ -586,6 +622,12 @@ def _summary_facts(data):
         lines += ["  - %s: 언급 %d, 평균 감성 %s" % (
                       sv.get("path") or sv["label"], sv["mentions"], f(sv["avg_sentiment"]))
                   for sv in subs]
+    for it in (data.get("spikes") or {}).get("items", [])[:5]:
+        lines.append("[급등 키워드] %s: 글 %d건, 평소 기대 %s건의 %s배 (z %.1f)" % (
+            it["term"], it.get("posts_n", it["count"]), it.get("expected", "-"), it["lift"], it["z"]))
+        lines += ["  - 대표 글: %s%s (추천 %d, 댓글 %d, %s)" % (
+                      ref(h), h["title"], h["recommends"], h["comments"], h["label"] or "미판정")
+                  for h in it.get("reps") or []]
     lines.append("반복 표현: " + ", ".join(
         "%s(%d)" % (t["term"], t["count"]) for t in data["top_terms"][:10]))
     hot = sorted(data["top_posts"], key=lambda p: -(p["recommends"] * 2 + p["comments"]))[:5]
@@ -611,7 +653,10 @@ def _summarize(data, cfg) -> dict:
             log.warning("요약 근거 번호 %s 는 없는 글이다 — 해당 링크는 뺀다", bad)
         out["refs"] = [[refs[n - 1] for n in ns if 1 <= n <= len(refs)] for ns in out["refs"]]
         return {**out, "engine": "llm"}
-    focus = sorted((t for t in data.get("focus") or [] if t["posts"]),
+    # 인물 주제는 구간 글의 15% 이상일 때만 제목 주어가 된다 (요약 프롬프트와 같은 기준)
+    share = lambda t: t["posts"] / max(1, data["totals"]["posts"])
+    focus = sorted((t for t in data.get("focus") or []
+                    if t["posts"] and (not t.get("person") or share(t) >= 0.15)),
                    key=lambda t: -t["posts"])
     if focus:
         t = focus[0]
@@ -648,6 +693,46 @@ def _analysis_for(conn, cfg, source, start, end):
 
 SUMMARY_WINDOW = timedelta(hours=3)   # 헤드라인은 최근 3시간 글로 쓴다
 SUMMARY_CACHE = common.DATA_DIR / "summary_cache.json"
+
+
+def _mark_deleted(cfg, datas, shown) -> None:
+    """리포트에 보이는 대표 글이 지워졌는지 매 실행 다시 확인하고, 지워진 글을 DB 에 적는다.
+    결과는 datas[*]["_deleted"] = {(소스, 글번호)} 로 리포트에 넘긴다. 확인이 실패해도 리포트는 그린다."""
+    rcfg = cfg.get("report") or {}
+    deleted = set()
+    by_src = {}
+    for src, uid in shown:
+        by_src.setdefault(src, []).append(uid)
+    clients = {"inven": InvenClient, "dc": DcClient, "arca": ArcaClient}
+    for src, uids in by_src.items():
+        path = common.db_path(cfg, src) if src in common.SOURCES else None
+        if path is None or not path.exists():
+            continue
+        try:
+            with store.connect(path) as conn:
+                store.init_db(conn)
+                known = store.deleted_uids(conn, uids)
+                todo = [u for u in dict.fromkeys(uids) if u not in known][:rcfg.get("check_deleted_max", 40)]
+                gone = []
+                if rcfg.get("check_deleted", True) and todo:
+                    client = clients[src](cfg)
+                    unknown = 0
+                    for u in todo:
+                        alive = client.check_alive(u)
+                        if alive is False:
+                            gone.append(u)
+                        elif alive is None:
+                            unknown += 1
+                            if unknown >= 3:   # 차단(디시 Cloudflare 등)이면 나머지는 묻지 않는다
+                                log.warning("%s 삭제 확인: 판단 불가 응답이 이어져 멈춘다", src)
+                                break
+                    store.mark_deleted(conn, gone)
+                    log.info("%s 삭제 확인: %d건 중 삭제 %d건, 판단 불가 %d건", src, len(todo), len(gone), unknown)
+                deleted |= {(src, u) for u in known | set(gone)}
+        except Exception:
+            log.error("%s 삭제 확인 실패 — 삭제 표시 없이 리포트를 그린다", src, exc_info=True)
+    for d in datas.values():
+        d["_deleted"] = deleted
 
 
 def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
@@ -701,6 +786,8 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
     except OSError as e:
         log.error("헤드라인 캐시 저장 실패 (%s): %s — 다음 실행에서 새로 쓴다", SUMMARY_CACHE, e)
 
+    _mark_deleted(cfg, datas, report_mod.displayed_posts(datas))
+
     html = report_mod.render(datas, cfg)
     common.ensure_dirs()
     archive = REPORTS_DIR / ("report_%s.html" % end.strftime("%Y%m%d_%H"))
@@ -712,9 +799,11 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
             log.error("리포트 쓰기 실패 (%s): %s", target, e)
             raise
     kw_page = latest.parent / "keywords.html"   # 승인 대기 키워드 대시보드
-    kw_page.write_text(report_mod.render_keywords(datas["all"]), encoding="utf-8")
+    kw_page.write_text(report_mod.render_keywords(datas["all"], report_mod.keyword_flags(datas)),
+                       encoding="utf-8")
+    # 여론조사는 메인 페이지 종합 요약 아래로 옮겼다. 예전 주소는 그 자리로 보낸다
     (latest.parent / "query.html").write_text(report_mod.render_query(datas["all"]), encoding="utf-8")
-    log.info("리포트 생성: %s (아카이브 %s, 키워드 대시보드 %s, 여론조사 query.html)",
+    log.info("리포트 생성: %s (아카이브 %s, 키워드 대시보드 %s, 여론조사는 메인 #kq)",
              latest, archive.name, kw_page.name)
     return latest
 

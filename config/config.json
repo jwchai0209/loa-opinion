@@ -41,6 +41,7 @@
     "llm_model": "haiku",
     "claude_cli_path": null,
     "body_excerpt_chars": 300,
+    "person_body_chars": 600,
     "llm_max_per_run": 300,
     "offtopic_patterns": [
       "(?<![가-힣])롤(?![백링러케플린])", "롤드컵", "LCK", "(?<![A-Za-z0-9])T1(?![0-9])", "페이커", "쵸비", "젠지", "BLG",
@@ -85,6 +86,10 @@
     "top_posts_per_hour": 1,
     "archive_keep": 720,
     "urgent_z": 2.5,
+    "troll_part_threshold": 0.5,
+    "troll_min_posts": 3,
+    "check_deleted": true,
+    "check_deleted_max": 40,
     "block_hours": 3,
     "block_keywords": 2,
     "cloud_stopwords": ["로아", "로스트아크", "로스트 아크"],
@@ -97,6 +102,7 @@
       },
       {
         "label": "이병탁",
+        "person": true,
         "terms": [
           "이병탁",
           "병탁"
@@ -104,6 +110,7 @@
       },
       {
         "label": "전재학",
+        "person": true,
         "terms": [
           "전재학",
           "재학"

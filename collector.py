@@ -89,6 +89,32 @@ class InvenClient:
 
     # ------------------------------------------------------------ fetch
 
+    # 글이 남아 있는지 한 번만 묻는다. 지워진 글은 404/410 이다 (인벤 실측: 없는 글 404).
+    # 403 은 디시처럼 Cloudflare 확인 화면일 수 있어 삭제로 보지 않는다.
+    GONE_STATUS = (404, 410)
+    GONE_TEXT = ("삭제된 게시물", "존재하지 않는 게시물", "게시물이 삭제", "삭제되었습니다")
+
+    def check_alive(self, uid: int):
+        """True = 있음, False = 지워짐, None = 알 수 없음 (네트워크 실패, 차단). 재시도하지 않는다."""
+        url = self.detail_url.format(uid=uid)
+        self._sleep()
+        try:
+            resp = self.session.get(url, timeout=self.timeout, allow_redirects=True,
+                                    headers={"Referer": self.list_url})
+        except requests.RequestException as e:
+            log.warning("삭제 확인 실패 %s — %s", url, e)
+            return None
+        if resp.status_code in self.GONE_STATUS:
+            return False
+        if resp.status_code != 200:
+            log.info("삭제 확인: HTTP %d 는 판단하지 않는다 %s", resp.status_code, url)
+            return None
+        resp.encoding = "utf-8"
+        head = resp.text[:6000]
+        if len(resp.text) < 6000 and any(t in head for t in self.GONE_TEXT):
+            return False
+        return True
+
     def set_budget(self, seconds) -> None:
         self.deadline = time.monotonic() + seconds if seconds else None
 

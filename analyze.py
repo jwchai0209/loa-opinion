@@ -456,7 +456,7 @@ def discover_spikes(conn, buckets: list, groups: list, cfg: dict) -> dict:
         lift = count / max(expected, 0.5)
         if z >= acfg["ngram_z_threshold"] and lift >= acfg.get("ngram_min_lift", 3.0):
             out.append({"term": token, "count": count, "z": round(z, 2),
-                        "lift": round(lift, 1),
+                        "lift": round(lift, 1), "expected": round(expected, 1),
                         "baseline_rate": round(base_rate, 3),
                         "current_rate": round(cur_rate, 3)})
     out.sort(key=lambda d: (-d["z"], -len(d["term"])))
@@ -790,6 +790,11 @@ def build_analysis(conn, start: datetime, end: datetime, cfg: dict) -> dict:
         posts_in_range(conn, start48.strftime(TS_FMT), e), [], buckets48)
     labels = Counter(p["label"] for p in posts if p["label"])
 
+    spike_evidence(posts, spikes)
+    terms_out = top_terms(conn, posts, buckets, cfg)
+    vocab = _uniq([t["term"] for t in terms_out] + [i["term"] for i in spikes.get("items") or []])
+    trolls = troll_suspects([p for p in posts if p["posted_at"][:13] in b3], coord3, vocab, cfg)
+
     return {
         "range": {"start": s, "end": e, "buckets": buckets},
         "totals": {
@@ -822,7 +827,9 @@ def build_analysis(conn, start: datetime, end: datetime, cfg: dict) -> dict:
         "top_posts": top_posts(posts, buckets, cfg["report"]["top_posts_per_hour"]),
         "hourly48": hourly48,
         "buckets48": buckets48,
-        "top_terms": top_terms(conn, posts, buckets, cfg),
+        "top_terms": terms_out,
+        "trolls": trolls,
+        "sentiment_reps": sentiment_reps(posts),
         "keyword_changes": keyword_changes(posts, buckets),
         "current": current_opinion(hourly, buckets),
         "kpi": kpi_cards(conn, start, end, posts),
@@ -881,6 +888,17 @@ def focus_topics(posts, buckets: list, topics: list, recent_hours: int = 3) -> l
         rows = [p for p in posts
                 if any(term in "%s %s" % (p["title"] or "", p["body"] or "")
                        for term in t["terms"])]
+        extra = {}
+        if t.get("person"):
+            # 인물 주제는 제목에 이름이 든 글만, 그중 본문 확인에서 인물과 무관(person_rel=0)으로
+            # 나온 글은 뺀다. 본문에만 이름이 나오는 글은 확인하지 않으므로 세지 않는다
+            titled = [p for p in rows if any(term in (p["title"] or "") for term in t["terms"])]
+            rel = lambda p: p["person_rel"] if "person_rel" in p.keys() else None
+            rows = [p for p in titled if rel(p) != 0]
+            extra = {"person": True, "titled": len(titled),
+                     "excluded": sum(1 for p in titled if rel(p) == 0),
+                     "verified": sum(1 for p in rows if rel(p) == 1),
+                     "unverified": sum(1 for p in rows if rel(p) is None)}
         labels = Counter(p["label"] for p in rows if p["label"])
         scored = [p["score"] for p in rows if p["score"] is not None]
         hot = sorted(rows, key=lambda p: -((p["recommends"] or 0) * 2
@@ -893,7 +911,80 @@ def focus_topics(posts, buckets: list, topics: list, recent_hours: int = 3) -> l
             "hot": [{"uid": p["uid"], "source": _source_of(p),
                      "title": p["title"], "recommends": p["recommends"] or 0,
                      "comments": p["comment_count"] or 0, "label": p["label"]} for p in hot],
+            **extra,
         })
+    return out
+
+
+def _brief(p) -> dict:
+    return {"uid": p["uid"], "source": _source_of(p), "title": p["title"],
+            "recommends": p["recommends"] or 0, "comments": p["comment_count"] or 0,
+            "label": p["label"], "score": p["score"], "engine": p["engine"],
+            "posted_at": p["posted_at"]}
+
+
+def _heat(p) -> int:
+    return (p["recommends"] or 0) * 2 + (p["comment_count"] or 0)
+
+
+def spike_evidence(posts, spikes: dict, per: int = 2) -> None:
+    """급등 키워드마다 그 말이 든 글 수와 대표 글(반응 순). spikes 항목에 붙인다."""
+    texts = [("%s %s" % (p["title"] or "", p["body"] or ""), p) for p in posts]
+    for it in spikes.get("items") or []:
+        hit = [p for tx, p in texts if it["term"] in tx]
+        it["posts_n"] = len(hit)
+        it["reps"] = [_brief(p) for p in sorted(hit, key=lambda p: -_heat(p))[:per]]
+
+
+def sentiment_reps(posts) -> dict:
+    """긍정, 중립, 부정 대표 글 하나씩. 반응(추천 2 + 댓글)이 큰 글, 같으면 LLM 판정 글을 고른다."""
+    out = {}
+    for lab in (POS, NEU, NEG):
+        rows = [p for p in posts if p["label"] == lab]
+        if rows:
+            p = max(rows, key=lambda p: (_heat(p), p["engine"] == "llm"))
+            out[lab] = dict(_brief(p), n=len(rows))
+    return out
+
+
+def troll_suspects(posts, coord: dict, vocab: list, cfg: dict) -> dict:
+    """주도 지수의 '1인 반복 작성도' 나 '상위 5인 집중도' 가 기준(기본 0.5) 이상이면, 집중된 작성자들이
+    반복해서 올린 키워드를 '분탕 의심' 으로 고른다. posts 는 주도 지수와 같은 창(최근 3시간)의 글이다.
+    통계 신호일 뿐 분탕을 증명하지 않는다."""
+    rcfg = cfg.get("report") or {}
+    thr = rcfg.get("troll_part_threshold", 0.5)
+    min_posts = rcfg.get("troll_min_posts", 3)
+    parts = (coord or {}).get("parts") or {}
+    rep, top5 = parts.get("1인 반복 작성도", 0), parts.get("상위 5인 집중도", 0)
+    out = {"threshold": thr, "rep": rep, "top5": top5, "items": [], "triggered": False}
+    if rep < thr and top5 < thr:
+        return out
+    out["triggered"] = True
+    authors = Counter(p["author"] for p in posts)
+    sus = set()
+    if top5 >= thr:
+        sus |= {a for a, _ in authors.most_common(5)}
+    if rep >= thr:
+        sus |= {r["author"] for r in coord.get("repeaters") or []}
+    texts = [("%s %s" % (p["title"] or "", p["body"] or ""), p) for p in posts]
+    items = []
+    for term in vocab:
+        hit = [p for tx, p in texts if term in tx]
+        by = Counter(p["author"] for p in hit if p["author"] in sus)
+        mine = sum(by.values())
+        # 의심 작성자가 그 말로 min_posts 건 이상, 그 말 글의 절반 이상을 썼다
+        if mine >= min_posts and mine >= 0.5 * len(hit):
+            items.append({"term": term, "posts": len(hit), "sus_posts": mine,
+                          "authors": by.most_common(3),
+                          "reps": [_brief(p) for p in sorted(
+                              (p for p in hit if p["author"] in sus), key=lambda p: -_heat(p))[:2]]})
+    items.sort(key=lambda d: (-d["sus_posts"], d["term"]))
+    kept = []
+    for it in items:    # '아바타' 와 '아바타 픽업' 처럼 같은 글이면 하나만
+        if any(k["term"] in it["term"] or it["term"] in k["term"] for k in kept):
+            continue
+        kept.append(it)
+    out["items"] = kept[:8]
     return out
 
 

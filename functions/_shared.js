@@ -1,10 +1,30 @@
 // 결정 API 공용 도우미. 비밀값은 Cloudflare 비밀값(env)에서만 읽는다.
 export const KINDS = ["add", "move", "delete", "remove", "group_add", "group_rename", "group_delete",
-  "terms_move", "group_reparent"];
+  "terms_move", "group_reparent", "terms_bulk"];
+// terms_bulk 는 분류에 속하지 않은 키워드(후보, 신규 발견) 여러 개를 한 번에: op(add/move/delete), terms=[...], group.
+// group_add 는 서버가 new_id(w + 16진수)를 정해 돌려준다. 적용 전에도 그 id 로 키워드를 미리 넣을 수 있다.
+export const BULK_OPS = ["add", "move", "delete"];
+export const BULK_MAX = 1000;
 // 그룹 결정은 term 자리에 그룹 이름을, group 자리에 그룹 id 를 싣는다.
 // group_add 의 group 은 상위 대분류 id(중분류를 만들 때만). terms_move 는 moves=[{term, from}] 와 대상 group.
 // group_reparent 는 group(옮길 분류 id)과 parent(새 상위 대분류 id, 빈 값이면 대분류로)를 싣는다.
 export const GROUP_KINDS = ["group_add", "group_rename", "group_delete", "terms_move", "group_reparent"];
+
+// 대기 결정 목록 (시각 순). GET /api/decisions 와 /api/decisions/pending 이 같이 쓴다.
+export async function listPending(env) {
+  const items = [];
+  let cursor;
+  do {
+    const page = await env.DECISIONS.list({ prefix: PREFIX, cursor });
+    for (const k of page.keys) {
+      const v = await env.DECISIONS.get(k.name, "json");
+      if (v) items.push(v);
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  items.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  return items;
+}
 export const MOVES_MAX = 200;
 export const GROUP_LABEL_MAX = 20;
 export const PREFIX = "pending:";

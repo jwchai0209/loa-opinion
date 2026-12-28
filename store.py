@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS sentiment (
     matched     TEXT,
     analyzed_at TEXT NOT NULL,
     offtopic    INTEGER DEFAULT 0,
+    person_rel  INTEGER,
     PRIMARY KEY (target_type, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sentiment_engine ON sentiment(engine);
@@ -158,6 +159,11 @@ def init_db(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(sentiment)")}
     if "offtopic" not in cols:  # 구 DB 이관: 잡담·타게임·시사 표시 열
         conn.execute("ALTER TABLE sentiment ADD COLUMN offtopic INTEGER DEFAULT 0")
+    if "person_rel" not in cols:  # 인물 이름이 제목에 든 글이 실제로 그 인물 이야기인지 (1, 0, NULL=미확인)
+        conn.execute("ALTER TABLE sentiment ADD COLUMN person_rel INTEGER")
+    pcols = {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
+    if "deleted_at" not in pcols:  # 리포트에 보인 글이 지워졌는지 확인한 시각. 합친 DB 에는 싣지 않는다
+        conn.execute("ALTER TABLE posts ADD COLUMN deleted_at TEXT")
     log.info("스키마 초기화 완료 (%s)", conn.execute("PRAGMA database_list").fetchone()[2])
 
 
@@ -299,7 +305,7 @@ def posts_in_range(conn: sqlite3.Connection, start: str, end: str) -> list:
         "SELECT p.*,"
         " CASE WHEN " + vote + " THEN '긍정' ELSE s.label END AS label,"
         " CASE WHEN " + vote + " THEN 0.6 ELSE s.score END AS score,"
-        " s.engine, s.matched"
+        " s.engine, s.matched, s.person_rel"
         " FROM posts p LEFT JOIN sentiment s"
         "   ON s.target_type='post' AND s.target_id=p.uid"
         " WHERE p.posted_at >= ? AND p.posted_at < ? AND COALESCE(s.offtopic, 0) = 0"
@@ -369,11 +375,39 @@ def save_sentiment(conn: sqlite3.Connection, rows: Sequence[dict]) -> None:
     ts = now_str()
     conn.executemany(
         "INSERT OR REPLACE INTO sentiment (target_type, target_id, label,"
-        " score, engine, confidence, matched, analyzed_at, offtopic)"
-        " VALUES (?,?,?,?,?,?,?,?,?)",
+        " score, engine, confidence, matched, analyzed_at, offtopic, person_rel)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?)",
         [(r["target_type"], r["target_id"], r["label"], r["score"], r["engine"],
-          r.get("confidence"), r.get("matched"), ts, int(bool(r.get("offtopic"))))
+          r.get("confidence"), r.get("matched"), ts, int(bool(r.get("offtopic"))),
+          r.get("person_rel"))
          for r in rows])
+
+
+def person_recheck_posts(conn: sqlite3.Connection, start: str, end: str, terms: Sequence[str]) -> list:
+    """제목에 인물 이름이 있는데 인물 확인(person_rel)을 아직 안 한 판정 끝난 글. 다시 판정한다."""
+    if not terms:
+        return []
+    like = " OR ".join("p.title LIKE ?" for _ in terms)
+    return list(conn.execute(
+        "SELECT p.uid, p.title, p.body, p.recommends, p.comment_count FROM posts p"
+        " JOIN sentiment s ON s.target_type='post' AND s.target_id=p.uid"
+        " WHERE p.posted_at >= ? AND p.posted_at < ? AND s.person_rel IS NULL"
+        " AND COALESCE(s.offtopic, 0) = 0 AND (" + like + ")",
+        [start, end] + ["%%%s%%" % t for t in terms]))
+
+
+def mark_deleted(conn: sqlite3.Connection, uids: Iterable[int]) -> None:
+    conn.executemany("UPDATE posts SET deleted_at=? WHERE uid=? AND deleted_at IS NULL",
+                     [(now_str(), u) for u in uids])
+
+
+def deleted_uids(conn: sqlite3.Connection, uids: Iterable[int]) -> set:
+    uids = list(uids)
+    if not uids:
+        return set()
+    return {r[0] for r in conn.execute(
+        "SELECT uid FROM posts WHERE deleted_at IS NOT NULL AND uid IN (%s)" % _placeholders(len(uids)),
+        uids)}
 
 
 def unanalyzed_posts(conn: sqlite3.Connection, start: str, end: str,

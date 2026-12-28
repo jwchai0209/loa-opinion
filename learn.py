@@ -474,6 +474,10 @@ def promote_keyword(cfg: dict, term: str, group_id: str) -> bool:
     if term in (target.get("terms") or []):
         log.warning("'%s' 는 이미 그룹 %s 의 terms 에 있다", term, group_id)
         return False
+    other = next((g["id"] for g in keywords["groups"] if term in (g.get("terms") or [])), None)
+    if other:   # 수동 추가가 다른 분류의 집계 키워드와 겹치면 두 번 세게 된다
+        log.error("'%s' 는 이미 분류 %s 에서 집계 중이다 — 옮기려면 '선택한 키워드 옮기기' 를 쓴다", term, other)
+        return False
 
     target.setdefault("terms", []).append(term)
     _record_history(keywords, term, group_id, "added")
@@ -549,8 +553,13 @@ def _clean_label(label: str) -> str:
     return " ".join((label or "").split())
 
 
-def add_group(cfg: dict, label: str, parent: str | None = None) -> bool:
-    """빈 그룹을 만든다. parent 를 주면 그 대분류 아래 중분류다. id 는 자동(g + 시각)."""
+GROUP_ID_RE = re.compile(r"^w[0-9a-f]{8,16}$")
+
+
+def add_group(cfg: dict, label: str, parent: str | None = None, gid: str | None = None) -> bool:
+    """빈 그룹을 만든다. parent 를 주면 그 대분류 아래 중분류다. id 는 자동(g + 시각)이다.
+    웹에서 만든 분류는 결정 API 가 정한 id(w + 16진수)를 받는다. 적용 전에도 그 id 로 키워드를
+    미리 넣어 둘 수 있게 하기 위해서다."""
     label = _clean_label(label)
     parent = parent or None
     keywords = load_json(KEYWORDS_PATH, "keywords.json")
@@ -564,10 +573,15 @@ def add_group(cfg: dict, label: str, parent: str | None = None) -> bool:
         log.error(err)
         return False
     ids = {g["id"] for g in keywords["groups"]}
-    base = "g" + now_str()[:16].replace("-", "").replace(":", "").replace(" ", "")
-    gid, i = base, 2
-    while gid in ids:
-        gid, i = "%s_%d" % (base, i), i + 1
+    if gid is not None:
+        if not GROUP_ID_RE.match(gid) or gid in ids:
+            log.error("분류 id '%s' 를 쓸 수 없다 (형식이 틀렸거나 이미 있다)", gid)
+            return False
+    else:
+        base = "g" + now_str()[:16].replace("-", "").replace(":", "").replace(" ", "")
+        gid, i = base, 2
+        while gid in ids:
+            gid, i = "%s_%d" % (base, i), i + 1
     g = {"id": gid, "label": label, "terms": [], "candidates": []}
     if parent:
         g["parent"] = parent
@@ -750,6 +764,53 @@ def move_terms(cfg: dict, moves: list, group_id: str) -> bool:
                       validator=validate_keywords)
     log.info("키워드 %d개를 분류 %s 로 옮겼다: %s", len(moved), group_id,
              ", ".join(m["term"] for m in moved))
+    return True
+
+
+def bulk_terms(cfg: dict, op: str, terms: list, group_id: str) -> bool:
+    """분류에 속하지 않은 키워드(후보, 신규 발견) 여러 개에 같은 작업을 한다. 파일은 한 번만 쓴다.
+    op: add(분류 집계로, 수동 추가 포함), move(그 분류 후보로), delete(거절).
+    하나라도 적용하면 True 다. 건너뛴 키워드와 사유는 로그에 남긴다."""
+    terms = [t for t in dict.fromkeys(terms or []) if t]
+    if not terms:
+        log.error("일괄 작업할 키워드가 없다")
+        return False
+    if op == "delete":
+        reject(cfg, terms, kind="topics")
+        return True
+    if op not in ("add", "move"):
+        log.error("알 수 없는 일괄 작업: %r", op)
+        return False
+    keywords = load_json(KEYWORDS_PATH, "keywords.json")
+    target = next((g for g in keywords["groups"] if g["id"] == group_id), None)
+    if target is None:
+        log.error("그룹 '%s' 가 없다", group_id)
+        return False
+    owner = {t: g["id"] for g in keywords["groups"] for t in (g.get("terms") or [])}
+    done, skipped = [], []
+    for t in terms:
+        if op == "add":
+            if t in owner:
+                skipped.append("%s(이미 %s 에서 집계 중)" % (t, owner[t]))
+                continue
+            target.setdefault("terms", []).append(t)
+            owner[t] = group_id
+            _record_history(keywords, t, group_id, "added")
+            _drop_pending(keywords, t)
+        else:
+            if not _drop_pending(keywords, t):
+                skipped.append("%s(승인 대기 목록에 없음)" % t)
+                continue
+            target.setdefault("candidates", []).append(t)
+        done.append(t)
+    if skipped:
+        log.warning("일괄 %s 에서 건너뜀 %d건: %s", op, len(skipped), ", ".join(skipped))
+    if not done:
+        log.error("일괄 %s 로 적용한 키워드가 없다 (대상 %s)", op, group_id)
+        return False
+    atomic_write_json(KEYWORDS_PATH, keywords, backup_keep=cfg["learn"]["backup_keep"],
+                      validator=validate_keywords)
+    log.info("일괄 %s: 키워드 %d개 → 분류 %s", op, len(done), group_id)
     return True
 
 
