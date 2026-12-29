@@ -59,7 +59,7 @@ def render(datas: dict, cfg: dict) -> str:
              lambda d: _sum_urgent(d) + _sum_news(d) + _sum_spikes(d) + _sum_trolls(d)
              + _sum_reps(d)
              + '<h3 class="sub-h">하루 여론</h3>' + _sum_grade(d) + _sum_kpi(d),
-             note=GRADE_NOTE + " " + SUM_NOTE),
+             note=GRADE_NOTE + " " + SUM_NOTE, cls="stack"),
         _section_query(d0),
         _row("주요 키워드 (%s)" % day, datas, COLS3, _sum_cloud,
              note="크기는 등장 글 수, 색은 그 글들의 평균 감성. N은 임계를 넘어 급등한 키워드"),
@@ -2165,6 +2165,10 @@ ul,ol{list-style:none;}
 .cols.c4>.cell:first-child{grid-column:1/-1;}  /* 전체는 위 한 줄, 사이트는 아래 3열 */
 .cols.c3{grid-template-columns:repeat(3,minmax(0,1fr));}
 .cols.c2{grid-template-columns:repeat(2,minmax(0,1fr));}
+/* 종합 요약: 전체는 위 한 줄, 사이트는 아래에 한 열씩 */
+.row.stack .cols.c3{grid-template-columns:repeat(2,minmax(0,1fr));}
+.row.stack .cols.c4{grid-template-columns:repeat(3,minmax(0,1fr));}
+.row.stack .cols>.cell:first-child{grid-column:1/-1;}
 .cell{background:var(--panel);padding:14px 16px 16px;min-width:0;}
 .cell .blk,.cell .sec{padding:0;background:none;border:0;}
 .row>.hint{margin-top:8px;}
@@ -2372,8 +2376,10 @@ background:var(--bg,transparent);color:inherit;border:1px solid var(--seam-s);bo
 .kq-c{border:1px solid var(--seam);border-radius:4px;padding:10px 12px;min-width:0;}.kq-c h3{margin:0 0 6px;}
 .kq-bar{display:flex;height:8px;border-radius:2px;overflow:hidden;background:var(--seam);margin:6px 0 2px;}
 .kq-hot{margin:8px 0 0;padding:0;list-style:none;font-size:12.5px;}.kq-hot li{margin:3px 0;overflow-wrap:anywhere;}
-.kq-row{border-top:1px solid var(--band-seam);padding-top:14px;}
-.kq-row>.lede,.kq-row>.hint{color:var(--ink-2);}
+.kq-row{background:var(--panel);color:var(--fg);border:1px solid var(--band-seam);
+  padding:14px 16px 16px;margin:0 0 16px;}  /* 전용 배경: 띠(남색) 위에서 글자가 묻히지 않게 */
+.band .kq-row>h2{color:var(--fg);}
+.kq-row>.lede{color:var(--fg2);}.kq-row>.hint{color:var(--fg3);}
 .sum-blk{margin:10px 0 4px;}.sum-blk .hint{margin:0 0 4px;}
 .spk{margin:6px 0;}.spk-h{margin:0 0 2px;font-size:13px;}.spk-h .term{font-weight:700;}
 .reps{list-style:none;padding:0;margin:0;font-size:12.5px;}
@@ -2511,7 +2517,7 @@ table.kt,table.at{border-collapse:collapse;width:100%;font-size:12px;}
 
 /* ---- 390px 동등 지원: 좁아지면 형태를 바꾼다 ---- */
 @media (max-width:900px){
-  .cols.c4,.cols.c3,.cols.c2{grid-template-columns:1fr;}
+  .cols.c4,.cols.c3,.cols.c2,.row.stack .cols.c3,.row.stack .cols.c4{grid-template-columns:1fr;}
   .quality{grid-template-columns:repeat(2,1fr);}
   .two{grid-template-columns:1fr;}
 }
