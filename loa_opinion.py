@@ -630,7 +630,8 @@ def _summary_facts(data):
                   for h in it.get("reps") or []]
     lines.append("반복 표현: " + ", ".join(
         "%s(%d)" % (t["term"], t["count"]) for t in data["top_terms"][:10]))
-    hot = sorted(data["top_posts"], key=lambda p: -(p["recommends"] * 2 + p["comments"]))[:5]
+    hot = sorted(data["top_posts"],
+                 key=lambda p: -p.get("heat", p["recommends"] * 2 + p["comments"]))[:5]
     lines += ["인기글: %s%s (추천 %d, 댓글 %d, %s)" % (
                   ref(p), p["title"], p["recommends"], p["comments"], p["label"] or "미판정")
               for p in hot]

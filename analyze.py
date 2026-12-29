@@ -726,7 +726,8 @@ def _source_of(p):
     return p["source"] if "source" in p.keys() else None
 
 
-def top_posts(posts, buckets: list, per_bucket: int = 1) -> list:
+def top_posts(posts, buckets: list, per_bucket: int = 1, heat=None) -> list:
+    heat = heat or _heat
     by_bucket = defaultdict(list)
     for p in posts:
         by_bucket[(p["posted_at"] or "")[:13]].append(p)
@@ -734,7 +735,7 @@ def top_posts(posts, buckets: list, per_bucket: int = 1) -> list:
     for b in buckets:
         rows = sorted(
             by_bucket.get(b, []),
-            key=lambda p: -((p["recommends"] or 0) * 2 + (p["comment_count"] or 0)))
+            key=lambda p: -heat(p))
         for p in rows[:per_bucket]:
             if (p["recommends"] or 0) + (p["comment_count"] or 0) == 0:
                 continue
@@ -744,6 +745,7 @@ def top_posts(posts, buckets: list, per_bucket: int = 1) -> list:
                 "comments": p["comment_count"] or 0,
                 "label": p["label"], "score": p["score"],
                 "time_source": p["time_source"], "source": _source_of(p),
+                "heat": round(heat(p), 2),
             })
     return out
 
@@ -790,8 +792,10 @@ def build_analysis(conn, start: datetime, end: datetime, cfg: dict) -> dict:
         posts_in_range(conn, start48.strftime(TS_FMT), e), [], buckets48)
     labels = Counter(p["label"] for p in posts if p["label"])
 
-    spike_evidence(posts, spikes)
-    terms_out = top_terms(conn, posts, buckets, cfg)
+    # 합친 '전체' 분석만: 글을 많이 쓴 작성자일수록 대표 글 고르기에서 반응 점수를 깎는다
+    heat = author_heat(posts) if posts and "source" in posts[0].keys() else _heat
+    spike_evidence(posts, spikes, heat=heat)
+    terms_out = top_terms(conn, posts, buckets, cfg, heat=heat)
     vocab = _uniq([t["term"] for t in terms_out] + [i["term"] for i in spikes.get("items") or []])
     trolls = troll_suspects([p for p in posts if p["posted_at"][:13] in b3], coord3, vocab, cfg)
 
@@ -824,17 +828,17 @@ def build_analysis(conn, start: datetime, end: datetime, cfg: dict) -> dict:
             "estimated_ratio": (tsources.get("interpolated", 0) / len(posts)
                                 if posts else 0.0),
         },
-        "top_posts": top_posts(posts, buckets, cfg["report"]["top_posts_per_hour"]),
+        "top_posts": top_posts(posts, buckets, cfg["report"]["top_posts_per_hour"], heat=heat),
         "hourly48": hourly48,
         "buckets48": buckets48,
         "top_terms": terms_out,
         "trolls": trolls,
-        "sentiment_reps": sentiment_reps(posts),
+        "sentiment_reps": sentiment_reps(posts, heat=heat),
         "keyword_changes": keyword_changes(posts, buckets),
         "current": current_opinion(hourly, buckets),
         "kpi": kpi_cards(conn, start, end, posts),
         "search_index": search_index(posts),
-        "focus": focus_topics(posts, buckets, cfg["report"].get("focus_topics") or []),
+        "focus": focus_topics(posts, buckets, cfg["report"].get("focus_topics") or [], heat=heat),
     }
 
 
@@ -880,8 +884,9 @@ def search_index(posts) -> list:
              "%s\n%s" % (p["title"] or "", (p["body"] or "")[:150])] for p in posts]
 
 
-def focus_topics(posts, buckets: list, topics: list, recent_hours: int = 3) -> list:
+def focus_topics(posts, buckets: list, topics: list, recent_hours: int = 3, heat=None) -> list:
     """config.report.focus_topics 의 중점 주제별 언급·감성·대표 글 (헤드라인 근거)."""
+    heat = heat or _heat
     recent = set(buckets[-recent_hours:])
     out = []
     for t in topics:
@@ -901,8 +906,7 @@ def focus_topics(posts, buckets: list, topics: list, recent_hours: int = 3) -> l
                      "unverified": sum(1 for p in rows if rel(p) is None)}
         labels = Counter(p["label"] for p in rows if p["label"])
         scored = [p["score"] for p in rows if p["score"] is not None]
-        hot = sorted(rows, key=lambda p: -((p["recommends"] or 0) * 2
-                                           + (p["comment_count"] or 0)))[:3]
+        hot = sorted(rows, key=lambda p: -heat(p))[:3]
         out.append({
             "label": t["label"], "posts": len(rows),
             "recent": sum(1 for p in rows if (p["posted_at"] or "")[:13] in recent),
@@ -927,22 +931,37 @@ def _heat(p) -> int:
     return (p["recommends"] or 0) * 2 + (p["comment_count"] or 0)
 
 
-def spike_evidence(posts, spikes: dict, per: int = 2) -> None:
+def author_weights(posts) -> dict:
+    """작성자 집중도 계수. 구간에 n건을 쓴 작성자의 글은 1/sqrt(n) 배 (1건 1배, 4건 0.5배, 9건 0.33배).
+    같은 닉네임이라도 사이트가 다르면 다른 사람으로 본다."""
+    n = Counter((_source_of(p), p["author"]) for p in posts)
+    return {k: 1 / math.sqrt(c) for k, c in n.items()}
+
+
+def author_heat(posts):
+    """대표 글 고르기용 반응 점수 = (추천 2 + 댓글) x 작성자 집중도 계수. 집계 숫자는 바꾸지 않는다."""
+    w = author_weights(posts)
+    return lambda p: _heat(p) * w.get((_source_of(p), p["author"]), 1.0)
+
+
+def spike_evidence(posts, spikes: dict, per: int = 2, heat=None) -> None:
     """급등 키워드마다 그 말이 든 글 수와 대표 글(반응 순). spikes 항목에 붙인다."""
+    heat = heat or _heat
     texts = [("%s %s" % (p["title"] or "", p["body"] or ""), p) for p in posts]
     for it in spikes.get("items") or []:
         hit = [p for tx, p in texts if it["term"] in tx]
         it["posts_n"] = len(hit)
-        it["reps"] = [_brief(p) for p in sorted(hit, key=lambda p: -_heat(p))[:per]]
+        it["reps"] = [_brief(p) for p in sorted(hit, key=lambda p: -heat(p))[:per]]
 
 
-def sentiment_reps(posts) -> dict:
+def sentiment_reps(posts, heat=None) -> dict:
     """긍정, 중립, 부정 대표 글 하나씩. 반응(추천 2 + 댓글)이 큰 글, 같으면 LLM 판정 글을 고른다."""
+    heat = heat or _heat
     out = {}
     for lab in (POS, NEU, NEG):
         rows = [p for p in posts if p["label"] == lab]
         if rows:
-            p = max(rows, key=lambda p: (_heat(p), p["engine"] == "llm"))
+            p = max(rows, key=lambda p: (heat(p), p["engine"] == "llm"))
             out[lab] = dict(_brief(p), n=len(rows))
     return out
 
@@ -1019,7 +1038,7 @@ def current_opinion(hourly, buckets: list, hours: int = 3) -> dict:
                       if cur["index"] is not None and prev["index"] is not None else None)}
 
 
-def top_terms(conn, posts, buckets: list, cfg: dict, limit: int = 30) -> list:
+def top_terms(conn, posts, buckets: list, cfg: dict, limit: int = 30, heat=None) -> list:
     """반복 키워드(워드클라우드). n-gram 은 조사·어미 조각이 섞이므로, 의미 있는 어휘
     (LLM 주제어 · 키워드 그룹 표현 · 발견 표현)를 사전으로 삼아 구간 안 등장 글 수를 센다."""
     if not buckets:
@@ -1063,8 +1082,9 @@ def top_terms(conn, posts, buckets: list, cfg: dict, limit: int = 30) -> list:
             log.info("대표 글: 최근 3시간 키워드 글이 없어 구간 전체 1위 '%s'에서 고른다",
                      lead["term"])
         kept[0]["lead"] = {"term": lead["term"], "count": len(hit), "window": window}
+        w = (lambda p: heat(p) / max(1, _heat(p))) if heat else (lambda p: 1.0)  # 작성자 계수
         for out, key in (("top_rec", "recommends"), ("top_cmt", "comment_count")):
-            p = max(hit, key=lambda p: p[key] or 0)
+            p = max(hit, key=lambda p: (p[key] or 0) * w(p))
             kept[0]["lead"][out] = {"uid": p["uid"], "title": p["title"],
                                     "recommends": p["recommends"] or 0,
                                     "comments": p["comment_count"] or 0,
