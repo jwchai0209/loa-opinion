@@ -59,7 +59,7 @@ def render(datas: dict, cfg: dict) -> str:
              lambda d: _sum_urgent(d) + _sum_news(d) + _sum_spikes(d) + _sum_trolls(d)
              + _sum_reps(d)
              + '<h3 class="sub-h">하루 여론</h3>' + _sum_grade(d) + _sum_kpi(d),
-             note=GRADE_NOTE + " " + SUM_NOTE, cls="stack"),
+             note=GRADE_NOTE + " " + SUM_NOTE),
         _section_query(d0),
         _row("주요 키워드 (%s)" % day, datas, COLS3, _sum_cloud,
              note="크기는 등장 글 수, 색은 그 글들의 평균 감성. N은 임계를 넘어 급등한 키워드"),
@@ -112,6 +112,8 @@ def _row(title, datas, cols, fn, note="", empty="자료 없음", cls="", skip_if
             key, label, body or '<p class="empty">%s</p>' % _esc(empty)))
     if skip_if_empty and not filled:
         return ""
+    if cols and cols[0][0] == "all" and len(cols) > 2:
+        cls = (cls + " stack").strip()  # 전체는 위 한 줄, 사이트는 아래에 한 열씩
     return ('<section class="row %s"><h2>%s</h2><div class="cols c%d">%s</div>%s</section>' % (
         cls, _esc(title), len(cols), "".join(cells),
         '<p class="hint">%s</p>' % note if note else ""))
@@ -2165,7 +2167,7 @@ ul,ol{list-style:none;}
 .cols.c4>.cell:first-child{grid-column:1/-1;}  /* 전체는 위 한 줄, 사이트는 아래 3열 */
 .cols.c3{grid-template-columns:repeat(3,minmax(0,1fr));}
 .cols.c2{grid-template-columns:repeat(2,minmax(0,1fr));}
-/* 종합 요약: 전체는 위 한 줄, 사이트는 아래에 한 열씩 */
+/* 전체 열이 있는 행: 전체는 위 한 줄, 사이트는 아래에 한 열씩 */
 .row.stack .cols.c3{grid-template-columns:repeat(2,minmax(0,1fr));}
 .row.stack .cols.c4{grid-template-columns:repeat(3,minmax(0,1fr));}
 .row.stack .cols>.cell:first-child{grid-column:1/-1;}
