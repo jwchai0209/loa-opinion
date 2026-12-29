@@ -951,6 +951,9 @@ def spike_evidence(posts, spikes: dict, per: int = 2, heat=None) -> None:
     for it in spikes.get("items") or []:
         hit = [p for tx, p in texts if it["term"] in tx]
         it["posts_n"] = len(hit)
+        srcs = Counter(_source_of(p) for p in hit if _source_of(p))
+        if srcs:    # 합친 '전체' 분석만: 사이트별 글 수 (양쪽 통용인지 리포트가 가른다)
+            it["by_src"] = dict(srcs)
         it["reps"] = [_brief(p) for p in sorted(hit, key=lambda p: -heat(p))[:per]]
 
 

@@ -1588,12 +1588,12 @@ def _sum_news(data) -> str:
 
 def _sum_urgent(data) -> str:
     """임계(report.urgent_z)를 넘어 급등한 키워드가 있으면 긴급 표시."""
-    terms = _urgent_terms(data)
-    if not terms:
+    items = _urgent_items(data)
+    if not items:
         return ""
     return ('<p class="urgent"><b class="urgent-tag">긴급</b> 급등 키워드 %s</p>' % ", ".join(
-        '<span class="term">%s</span><span class="aux tnum"> z %s</span>' % (
-            _esc(t), _num(z, 1)) for t, z in terms[:5]))
+        '<span class="term">%s</span>%s<span class="aux tnum"> z %s</span>' % (
+            _esc(it["term"]), _site_tag(it), _num(it["z"], 1)) for it in items))
 
 
 SUM_NOTE = ("<b>삭제됨</b>은 매시간 리포트를 만들 때 다시 열어 보니 지워진 글이다 (인벤만 확인된다. 디시는 "
@@ -1628,26 +1628,30 @@ LABEL_CLS = {"긍정": "pos", "중립": "flat", "부정": "neg"}
 
 def _sum_spikes(data) -> str:
     """급등 키워드(긴급 기준 이상)마다 근거 수치와 대표 글."""
-    thr = (data.get("_rcfg") or REPORT_DEFAULTS)["urgent_z"]
-    items = [it for it in (data.get("spikes") or {}).get("items") or []
-             if it.get("z") is not None and it["z"] >= thr][:5]
+    items = _urgent_items(data)
     if not items:
         return ""
     trolls = {t["term"] for t in (data.get("trolls") or {}).get("items") or []}
     rows = "".join(
-        '<div class="spk"><p class="spk-h"><span class="term">%s</span>%s '
-        '<span class="aux tnum">글 %d건, 평소라면 %s건 (%s배, z %s)</span></p>'
+        '<div class="spk"><p class="spk-h"><span class="term">%s</span>%s%s '
+        '<span class="aux tnum">글 %d건%s, 평소라면 %s건 (%s배, z %s)</span></p>'
         '<ul class="reps">%s</ul></div>' % (
-            _esc(it["term"]),
+            _esc(it["term"]), _site_tag(it),
             ' <span class="trolltag">분탕 의심</span>' if it["term"] in trolls else "",
-            it.get("posts_n", it["count"]), _num(it.get("expected"), 1), _num(it["lift"], 1),
+            it.get("posts_n", it["count"]),
+            " (%s)" % ", ".join("%s %d" % (SITE_NAME.get(s, s), c) for s, c in sorted(
+                it["by_src"].items(), key=lambda kv: -kv[1])) if it.get("by_src") else "",
+            _num(it.get("expected"), 1), _num(it["lift"], 1),
             _num(it["z"], 1),
             "".join(_plink(p, data) for p in it.get("reps") or [])
             or '<li class="aux">대표 글 없음</li>')
         for it in items)
     return ('<div class="sum-blk"><h3 class="sub-h">급등 키워드 근거</h3>'
             '<p class="hint">평소 = 직전 48시간 같은 글 수 기준 기대치. 대표 글은 그 말이 든 글 가운데 '
-            '추천과 댓글이 많은 순이다.</p>%s</div>' % rows)
+            '추천과 댓글이 많은 순이다.%s</p>%s</div>' % (
+                " 인벤과 디시 양쪽에서 쓰는 말을 위에 두고, 한쪽에서만 쓰는 말에는 그 사이트 태그를 단다 "
+                "(사이트가 그 말 글의 10% 이상, 2건 이상이면 그 사이트에서 쓰는 말로 본다)."
+                if any(it.get("by_src") for it in items) else "", rows))
 
 
 def _sum_trolls(data) -> str:
@@ -1733,6 +1737,33 @@ def keyword_flags(datas) -> dict:
         for it in (d.get("trolls") or {}).get("items") or []:
             flags.setdefault(it["term"], []).append("분탕 의심 (%s)" % SITE_NAME.get(key, key))
     return flags
+
+
+def _urgent_items(data) -> list:
+    """긴급 기준 이상 급등 키워드 상위 5개. 전체 열은 여러 사이트에서 통용되는 말을 위로 올린다."""
+    thr = (data.get("_rcfg") or REPORT_DEFAULTS)["urgent_z"]
+    items = [s for s in (data.get("spikes") or {}).get("items") or []
+             if s.get("z") is not None and s["z"] >= thr][:5]
+    return sorted(items, key=lambda it: _spike_site(it) is not None)
+
+
+def _spike_site(it):
+    """한 사이트에서만 쓰는 급등어면 그 사이트, 양쪽 통용이거나 사이트별 열이면 None.
+    사이트가 그 말 글의 10% 이상이고 2건 이상이면 그 사이트에서 쓰는 말로 본다."""
+    by = it.get("by_src") or {}
+    n = sum(by.values())
+    if not n:
+        return None
+    used = [s for s, c in by.items() if c >= 2 and c >= 0.1 * n]
+    if len(used) >= 2:
+        return None
+    return used[0] if used else max(by, key=by.get)
+
+
+def _site_tag(it) -> str:
+    s = _spike_site(it)
+    return ('<span class="sitetag site-%s" title="이 말이 든 글이 거의 %s에서만 나온다">%s</span>' % (
+        s, SITE_NAME.get(s, s), SITE_NAME.get(s, s)) if s else "")
 
 
 def _urgent_terms(data) -> list:
@@ -2393,6 +2424,9 @@ background:var(--bg,transparent);color:inherit;border:1px solid var(--seam-s);bo
 line-height:1.6;vertical-align:1px;white-space:nowrap;}
 .deltag{background:var(--fg3);color:var(--bg);margin-left:4px;}
 .trolltag{background:var(--alert);color:#1a1000;}
+.sitetag{display:inline-block;font-size:10.5px;font-weight:700;padding:0 5px;margin-left:4px;
+border:1px solid currentColor;border-radius:3px;line-height:1.5;white-space:nowrap;vertical-align:1px;}
+.sitetag.site-inven{color:var(--pos-t);}.sitetag.site-dc{color:var(--dc);}
 .spiketag{display:inline-block;font-size:10.5px;font-weight:700;padding:0 5px;border-radius:3px;
 background:var(--neg);color:#fff;line-height:1.6;white-space:nowrap;}
 .sec h2{margin-bottom:2px;}
