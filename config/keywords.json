@@ -731,7 +731,9 @@
       "terms": [
         "발키리"
       ],
-      "candidates": [],
+      "candidates": [
+        "키리"
+      ],
       "parent": "balance"
     },
     {
