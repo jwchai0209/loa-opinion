@@ -584,7 +584,8 @@ def _summary_facts(data):
     names = {"inven": "인벤 로아 자유게시판", "arca": "아카라이브 로아 채널",
              "dc": "디시 로아 갤러리"}
     merged = {**names, "inven": "인벤 자유게시판"}
-    where = {**names, "all": ", ".join(merged[s] for s in common.SOURCES) + " 합산"}.get(
+    where = {**names, "all": ", ".join(merged[s] for s in data.get("_sources") or common.SOURCES)
+             + " 합산"}.get(
         data.get("source"), "")
     lines = ["대상: " + where,
              "구간: %s ~ %s, 글 %d건, 댓글 %d건" % (
@@ -736,12 +737,38 @@ def _mark_deleted(cfg, datas, shown) -> None:
         d["_deleted"] = deleted
 
 
+def _report_sources(cfg) -> tuple:
+    """리포트에 넣을 소스와 뺄 소스. 마지막 정시 실행에서 수집이 막힌(collect=blocked) 소스는 뺀다.
+    막힌 동안 그 소스의 DB 는 그대로 두고, 수집이 다시 되면 다음 리포트부터 들어간다."""
+    keep, blocked = [], []
+    for src in common.SOURCES:
+        path = common.db_path(cfg, src)
+        row = None
+        if path.exists():
+            try:
+                with store.connect(path) as conn:
+                    store.init_db(conn)
+                    row = conn.execute(
+                        "SELECT error_summary FROM runs WHERE command='run' AND ended_at IS NOT NULL "
+                        "ORDER BY run_id DESC LIMIT 1").fetchone()
+            except Exception:
+                log.error("%s 실행 기록을 읽지 못했다. 리포트에 넣는다", src, exc_info=True)
+        if src != "inven" and row and "collect=blocked" in (row["error_summary"] or ""):
+            blocked.append(src)
+        else:
+            keep.append(src)
+    if blocked:
+        log.warning("수집이 막힌 소스를 리포트에서 뺀다: %s", ", ".join(blocked))
+    return tuple(keep), tuple(blocked)
+
+
 def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
     """소스별 분석 + 켜진 소스의 DB 를 합친 '전체' 분석을 한 리포트로 그린다."""
     import report as report_mod
 
     datas, recent = {}, {}   # recent: 헤드라인 전용 최근 3시간 분석
-    for src in common.SOURCES:
+    sources, blocked = _report_sources(cfg)
+    for src in sources:
         path = common.db_path(cfg, src)
         if not path.exists():
             log.warning("%s DB 가 없다 (%s) — 리포트에서 빈 칸으로 둔다", src, path)
@@ -750,7 +777,7 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
             store.init_db(conn)
             datas[src] = _analysis_for(conn, cfg, src, start, end)
             recent[src] = _analysis_for(conn, cfg, src, end - SUMMARY_WINDOW, end)
-    mem = store.merged_copy({s: common.db_path(cfg, s) for s in common.SOURCES})
+    mem = store.merged_copy({s: common.db_path(cfg, s) for s in sources})
     try:
         datas["all"] = _analysis_for(mem, cfg, "all", start, end)
         recent["all"] = _analysis_for(mem, cfg, "all", end - SUMMARY_WINDOW, end)
@@ -771,7 +798,8 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
         d["mask_authors"] = mask_authors
         hit = cache.get(src)
         # '전체'는 합친 소스가 달라졌으면 다시 쓴다 (꺼진 소스의 글이 헤드라인에 남지 않게)
-        same = src != "all" or (hit or {}).get("sources") == list(common.SOURCES)
+        d["_sources"], d["_blocked"] = list(sources), list(blocked)
+        same = src != "all" or (hit or {}).get("sources") == list(sources)
         if hit and same and hit.get("slot") == slot and hit.get("engine") == "llm":
             d["summary"] = hit
             log.info("%s 헤드라인: %s 칸에 쓴 것을 다시 쓴다", src, slot)
@@ -780,7 +808,7 @@ def do_report(cfg, *, start, end, out_path=None, mask_authors=False):
         r["current"] = d["current"]   # 직전 3시간 대비는 긴 구간 분석에만 있다
         d["summary"] = {**_summarize(r, cfg), "slot": slot}
         if src == "all":
-            d["summary"]["sources"] = list(common.SOURCES)
+            d["summary"]["sources"] = list(sources)
         cache[src] = d["summary"]
     try:
         SUMMARY_CACHE.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
@@ -1026,7 +1054,13 @@ def _run_collect_analyze(conn, cfg, src, start, end, fields, problems):
                       new_comments=res["new_comments"], requests=res["requests"],
                       skipped=res["skipped"], errors=res["errors"])
         if res["status"] != "ok":
-            problems.append("collect=%s(%s)" % (res["status"], res["error_summary"] or "-"))
+            st = res["status"]
+            if not res["new_posts"] and "http_403" in (res["error_summary"] or ""):
+                # 디시 Cloudflare 확인 화면처럼 사이트가 막았다. 실행 실패로 보지 않고, 막힌 동안
+                # 이 소스는 리포트에서 뺀다 (_report_sources). 다음 실행이 성공하면 다시 넣는다
+                st = "blocked"
+                log.warning("%s 수집이 막혔다 (HTTP 403). 이 소스를 리포트에서 뺀다", src)
+            problems.append("collect=%s(%s)" % (st, res["error_summary"] or "-"))
     except Exception as e:
         problems.append("collect_crashed:%s" % type(e).__name__)
         log.error("%s 수집 단계가 실패했다. 기존 DB 로 계속한다", src, exc_info=True)

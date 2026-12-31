@@ -35,6 +35,9 @@ COLS3 = (("all", "전체"),) + COLS2
 def render(datas: dict, cfg: dict) -> str:
     """datas = {"all": 합산 분석, "inven": ..., "arca": ...}. 소스 DB 가 없으면 키가 빠진다."""
     d0 = datas["all"]
+    global COLS2, COLS3   # 수집이 막혀 빠진 소스는 열도 뺀다 (datas 에 있는 소스만)
+    COLS2 = tuple(c for c in SITE_COLS if c[0] in SOURCES and c[0] in datas)
+    COLS3 = (("all", "전체"),) + COLS2
     urls = {k: v["post_url"] for k, v in cfg["sources"].items()}
     rcfg = {**REPORT_DEFAULTS, **(cfg.get("report") or {})}
     for d in datas.values():
@@ -112,7 +115,7 @@ def _row(title, datas, cols, fn, note="", empty="자료 없음", cls="", skip_if
             key, label, body or '<p class="empty">%s</p>' % _esc(empty)))
     if skip_if_empty and not filled:
         return ""
-    if cols and cols[0][0] == "all" and len(cols) > 2:
+    if cols and cols[0][0] == "all" and len(cols) >= 2:
         cls = (cls + " stack").strip()  # 전체는 위 한 줄, 사이트는 아래에 한 열씩
     return ('<section class="row %s"><h2>%s</h2><div class="cols c%d">%s</div>%s</section>' % (
         cls, _esc(title), len(cols), "".join(cells),
@@ -241,7 +244,7 @@ def _header(datas: dict, engine_mode: str, engine_note) -> str:
         '<p class="meta">생성 %s, 글 <span class="tnum">%s</span> (%s)'
         ', 댓글 <span class="tnum">%s</span>'
         ', 시간당 <span class="tnum">%s</span></p>'
-        '<p class="badge%s">감성 엔진: %s</p>%s'
+        '<p class="badge%s">감성 엔진: %s</p>%s%s'
         "</div>"
         '<dl class="quality">%s</dl>'
         "</div></header>" % (
@@ -249,6 +252,9 @@ def _header(datas: dict, engine_mode: str, engine_note) -> str:
             _esc(rng["start"]), _esc(rng["end"]), _esc(data["generated_at"]),
             _esc(tot["posts"]), _esc(per_src), _esc(tot["comments"]),
             _num(tot["posts_per_hour"], 0), degraded, _esc(engine_mode), note,
+            ('<p class="badge-note">%s 수집이 막혀(접속 확인 화면, HTTP 403) 이번 리포트에서 뺐다. '
+             '수집이 다시 되면 자동으로 들어간다.</p>' % _esc(", ".join(
+                 SITE_NAME.get(s, s) for s in data["_blocked"]))) if data.get("_blocked") else "",
             cells))
 
 
@@ -2200,6 +2206,7 @@ ul,ol{list-style:none;}
 .cols.c3{grid-template-columns:repeat(3,minmax(0,1fr));}
 .cols.c2{grid-template-columns:repeat(2,minmax(0,1fr));}
 /* 전체 열이 있는 행: 전체는 위 한 줄, 사이트는 아래에 한 열씩 */
+.row.stack .cols.c2{grid-template-columns:minmax(0,1fr);}
 .row.stack .cols.c3{grid-template-columns:repeat(2,minmax(0,1fr));}
 .row.stack .cols.c4{grid-template-columns:repeat(3,minmax(0,1fr));}
 .row.stack .cols>.cell:first-child{grid-column:1/-1;}
