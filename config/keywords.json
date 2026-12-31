@@ -743,7 +743,9 @@
         "슬레이어",
         "슬레"
       ],
-      "candidates": [],
+      "candidates": [
+        "포식슬레"
+      ],
       "parent": "balance"
     },
     {
@@ -1553,6 +1555,12 @@
       "first_seen": "2026-11-07 07:10:25"
     },
     {
+      "term": "공격력",
+      "n": 23,
+      "avg_sentiment": -0.026,
+      "first_seen": "2026-11-06 23:15:09"
+    },
+    {
       "term": "쵸비",
       "n": 22,
       "avg_sentiment": -0.027,
@@ -2217,12 +2225,6 @@
       "n": 16,
       "avg_sentiment": 0.006,
       "first_seen": "2026-11-09 00:19:00"
-    },
-    {
-      "term": "다이어트",
-      "n": 16,
-      "avg_sentiment": 0.0,
-      "first_seen": "2026-12-02 20:13:13"
     }
   ],
   "history": [
