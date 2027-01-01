@@ -1818,6 +1818,12 @@
       "first_seen": "2026-11-07 00:11:36"
     },
     {
+      "term": "와인",
+      "n": 21,
+      "avg_sentiment": 0.0,
+      "first_seen": "2026-11-07 20:22:51"
+    },
+    {
       "term": "수학",
       "n": 20,
       "avg_sentiment": 0.0,
@@ -2230,12 +2236,6 @@
       "n": 18,
       "avg_sentiment": -0.1,
       "first_seen": "2026-11-08 20:23:45"
-    },
-    {
-      "term": "사기캐",
-      "n": 18,
-      "avg_sentiment": 0.017,
-      "first_seen": "2026-11-12 14:23:39"
     }
   ],
   "history": [
