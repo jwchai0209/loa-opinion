@@ -875,7 +875,9 @@
         "스카우터",
         "스카"
       ],
-      "candidates": [],
+      "candidates": [
+        "기술스카"
+      ],
       "parent": "balance"
     },
     {
